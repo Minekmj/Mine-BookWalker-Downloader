@@ -1,4 +1,5 @@
 import hashlib
+import json
 from pathlib import Path
 import shutil
 from typing import Dict, List, Optional
@@ -54,6 +55,17 @@ class PreviewCacheMixin:
             self._cleanup_preview_cache(keep_dir=cache_dir)
         return cache_dir
 
+    def _gallery_cache_key(self) -> str:
+        return f"{self._params_key()}::{json.dumps(self._render_params(), sort_keys=True)}"
+
+    def _ensure_gallery_cache(self):
+        gkey = self._gallery_cache_key()
+        cache = getattr(self, "_gallery_cache", None)
+        if cache is None or cache.get("key") != gkey:
+            cache = {"key": gkey, "by_file": {}, "scanned": set()}
+            self._gallery_cache = cache
+        return cache["by_file"], cache["scanned"]
+
     def _track_bg_worker(self, worker):
         if not hasattr(self, "_bg_workers"):
             self._bg_workers = set()
@@ -91,6 +103,14 @@ class PreviewCacheMixin:
                     timer.stop()
                 except RuntimeError:
                     pass
+        dlg = getattr(self, "_gallery_dialog", None)
+        if dlg is not None:
+            try:
+                if isValid(dlg):
+                    dlg._stop_worker()
+                    dlg.close()
+            except RuntimeError:
+                pass
         for attr in ("_analysis_worker", "_preview_worker", "_preview_search_worker", "_folder_mode_worker", "_cover_crop_worker"):
             self._cancel_worker_attr(attr)
         for worker in list(getattr(self, "_bg_workers", ())):

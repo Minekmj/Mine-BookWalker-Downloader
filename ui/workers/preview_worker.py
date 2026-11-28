@@ -488,3 +488,154 @@ class CoverCropWorker(QThread):
             bounds = detect_illustration_bounds(image, padding_ratio=0.0)
         if not self._cancelled:
             self.completed.emit(self._request_id, self._action_mode, image, bounds)
+
+
+
+def build_gallery_items_for_parts(
+    file_path: Path,
+    file_idx: int,
+    parts: List[SplitPart],
+    r_params: Dict,
+    trim_overrides: Dict,
+    cancelled_fn=None,
+) -> List[Dict]:
+    items: List[Dict] = []
+    total_parts = len(parts)
+    for part_index, part in enumerate(parts):
+        if cancelled_fn and cancelled_fn():
+            return items
+        if part_is_blank(part) or not part.is_illustration:
+            continue
+        p_img = part_image(part)
+        if p_img is None:
+            continue
+        key = classification_key_for_part(file_path.name, part_index, part)
+        if key in trim_overrides:
+            trim_this = bool(trim_overrides[key])
+        else:
+            trim_this = default_illust_trim_enabled(part, {"trim_enabled": r_params["trim_enabled"]})
+
+        render_part = SplitPart(
+            p_img,
+            part.split_note,
+            part.is_illustration,
+            part.analysis_reason,
+            header_cut_applied=part.header_cut_applied,
+            detected_header_cut_y=part.detected_header_cut_y,
+            is_mini_illust=part.is_mini_illust,
+        )
+        display_img = render_illustration_image(
+            render_part,
+            r_params,
+            trim_override=trim_this,
+            side_crop=None,
+        )
+        if cancelled_fn and cancelled_fn():
+            return items
+        thumb = display_img.copy()
+        thumb.thumbnail((360, 480), Image.Resampling.LANCZOS)
+        qimg = pil_to_qimage(thumb)
+        if cancelled_fn and cancelled_fn():
+            return items
+        items.append(
+            {
+                "file_idx": file_idx,
+                "sub_idx": part_index,
+                "total_parts": total_parts,
+                "filename": file_path.name,
+                "split_note": part.split_note or "",
+                "qimage": qimg,
+            }
+        )
+    return items
+
+
+class IllustrationGalleryWorker(QThread):
+    page_analyzed = Signal(int, object, str)
+    progress = Signal(int, int)
+    file_scanned = Signal(int, int, list)
+    scan_finished = Signal(int)
+
+    def __init__(
+        self,
+        request_id: int,
+        files: List[Path],
+        snapshot: Dict,
+        skip_files=None,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self._request_id = request_id
+        self._files = list(files)
+        self._snapshot = snapshot
+        self._skip_files = set(skip_files or ())
+        self._cancelled = False
+
+    def cancel(self):
+        self._cancelled = True
+
+    def run(self):
+        total = len(self._files)
+        if total == 0:
+            self.scan_finished.emit(self._request_id)
+            return
+
+        s = self._snapshot
+        cached_map: Dict[int, List[SplitPart]] = s["cached_base_map"]
+        params_key: str = s["params_key"]
+        cache_dir: Path = s["cache_dir"]
+        is_novel: bool = s["is_novel"]
+        r_params: Dict = s["render_params"]
+        trim_overrides: Dict = s["illust_trim_overrides"]
+
+        for file_index, file_path in enumerate(self._files):
+            if self._cancelled:
+                return
+            if file_index in self._skip_files:
+                self.progress.emit(file_index + 1, total)
+                continue
+
+            base_parts = cached_map.get(file_index)
+            if base_parts is None:
+                base_parts = compute_and_cache_base_parts(
+                    file_path=file_path,
+                    file_idx=file_index,
+                    is_novel=is_novel,
+                    analysis_params=s["analysis_params"],
+                    cache_dir=cache_dir,
+                    cover_crop_enabled=s["cover_crop_enabled"],
+                    cover_crop_rect=s["cover_crop_rect"],
+                    no_auto_separate=s["no_auto_separate"],
+                )
+                if self._cancelled:
+                    return
+                self.page_analyzed.emit(file_index, base_parts, params_key)
+
+            parts = resolve_parts_for_file(
+                base_parts=base_parts,
+                file_path=file_path,
+                file_idx=file_index,
+                is_novel=is_novel,
+                split_large_images=s["split_large_images"],
+                classification_overrides=s["classification_overrides"],
+                illust_no_merge=s["illust_no_merge"],
+                illust_side_crops=s["illust_side_crops"],
+                side_crop_editing=False,
+                cur_file_idx=-1,
+            )
+
+            items = build_gallery_items_for_parts(
+                file_path=file_path,
+                file_idx=file_index,
+                parts=parts,
+                r_params=r_params,
+                trim_overrides=trim_overrides,
+                cancelled_fn=lambda: self._cancelled,
+            )
+            if self._cancelled:
+                return
+            self.file_scanned.emit(self._request_id, file_index, items)
+            self.progress.emit(file_index + 1, total)
+
+        if not self._cancelled:
+            self.scan_finished.emit(self._request_id)

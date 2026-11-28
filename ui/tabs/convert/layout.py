@@ -91,7 +91,7 @@ class LayoutMixin():
         self.chk_split_skip_first = QCheckBox("첫 번째 이미지 제외")
         self.chk_split_skip_first.setChecked(True)
         self.chk_split_skip_first.toggled.connect(self._on_preprocess_changed)
-        self.chk_split_large = QCheckBox("긴 삽화도 분할")
+        self.chk_split_large = QCheckBox("긴 삽화도 분할 (만화는 무조건 켜주세요.)")
         self.chk_split_large.setChecked(False)
         self.chk_split_large.toggled.connect(self._on_preprocess_changed)
         split_layout.addWidget(self.chk_split)
@@ -104,15 +104,15 @@ class LayoutMixin():
         novel_layout = QVBoxLayout(self.novel_box)
         novel_layout.setContentsMargins(12, 18, 12, 12)
         novel_layout.setSpacing(10)
-        self.chk_trim = QCheckBox("삽화 바깥 여백 제거")
+        self.chk_trim = QCheckBox("삽화 여백 제거")
         self.chk_trim.setChecked(True)
         self.chk_trim.toggled.connect(self._on_preprocess_changed)
         novel_layout.addWidget(self.chk_trim)
-        self.chk_small_illust = QCheckBox("작은 삽화 인식 (단독 페이지)")
+        self.chk_small_illust = QCheckBox("작은 삽화 인식")
         self.chk_small_illust.setChecked(True)
         self.chk_small_illust.toggled.connect(self._on_preprocess_changed)
         novel_layout.addWidget(self.chk_small_illust)
-        self.chk_trim_before_illust = QCheckBox("상단 자르기 후 흰 여백 제거하여 삽화 판단")
+        self.chk_trim_before_illust = QCheckBox("상단 자르고 삽화 판단")
         self.chk_trim_before_illust.setChecked(True)
         self.chk_trim_before_illust.toggled.connect(self._on_preprocess_changed)
         novel_layout.addWidget(self.chk_trim_before_illust)
@@ -184,11 +184,10 @@ class LayoutMixin():
         v.setSpacing(6)
         
         self.lbl_backup_status = QLabel("백업 상태 확인 대기 중…")
-        self.lbl_backup_status.setObjectName("hintLabel")
+        self.lbl_backup_status.setObjectName("backupStatusLabel")
         self.lbl_backup_status.setWordWrap(True)
         self.lbl_backup_status.setMinimumHeight(22)
         self.lbl_backup_status.setMaximumHeight(42)
-        self.lbl_backup_status.setStyleSheet("font-size: 10px; padding-left: 4px;")
         v.addWidget(self.lbl_backup_status)
 
         btn_row = QHBoxLayout()
@@ -217,7 +216,6 @@ class LayoutMixin():
         self.btn_log_toggle.setCheckable(True)
         self.btn_log_toggle.setObjectName("logToggleBtn")
         self.btn_log_toggle.setMinimumHeight(34)
-        self.btn_log_toggle.setStyleSheet("padding: 4px 14px;")
         self.btn_log_toggle.toggled.connect(self._set_log_expanded)
         self.progress_bar = QProgressBar()
         self.progress_bar.setFixedHeight(18)
@@ -249,37 +247,63 @@ class LayoutMixin():
         v = QVBoxLayout(box)
         v.setSpacing(6)
 
-        preview_opts = QHBoxLayout()
-        preview_opts.setSpacing(8)
-        self.chk_preview_illustration = QCheckBox("현재 페이지를 삽화로 취급")
+        self.preview_toolbar = QFrame()
+        self.preview_toolbar.setObjectName("previewToolbar")
+        preview_opts = QHBoxLayout(self.preview_toolbar)
+        preview_opts.setContentsMargins(8, 6, 8, 6)
+        preview_opts.setSpacing(6)
+
+        self.chk_preview_illustration = QPushButton("삽화로 취급")
+        self.chk_preview_illustration.setCheckable(True)
+        self.chk_preview_illustration.setToolTip("현재 페이지를 삽화 또는 본문으로 전환합니다")
         self.chk_preview_illustration.toggled.connect(self._on_preview_illustration_toggled)
-        self.chk_preview_illust_trim = QCheckBox("이 삽화 여백 제거")
+
+        self.chk_preview_illust_trim = QPushButton("여백 제거")
+        self.chk_preview_illust_trim.setCheckable(True)
+        self.chk_preview_illust_trim.setToolTip("현재 삽화의 흰 여백 자동 제거 여부를 전환합니다")
         self.chk_preview_illust_trim.toggled.connect(self._on_preview_illust_trim_toggled)
         self.chk_preview_illust_trim.setVisible(False)
-        self.btn_preview_unmerge = QPushButton("양면 삽화 합치지 않기")
-        self.btn_preview_unmerge.clicked.connect(self._on_preview_unmerge_clicked)
-        self.btn_preview_unmerge.setVisible(False)
-        self.btn_preview_merge = QPushButton("분리 이미지 다시 합치기")
-        self.btn_preview_merge.clicked.connect(self._on_preview_merge_clicked)
-        self.btn_preview_merge.setVisible(False)
-        self.chk_preview_side_crop = QCheckBox("세로줄 자르기")
+
+        self.chk_preview_side_crop = QPushButton("좌우 자르기")
+        self.chk_preview_side_crop.setCheckable(True)
+        self.chk_preview_side_crop.setToolTip("삽화 좌우 경계를 드래그해 본문과 분리합니다")
         self.chk_preview_side_crop.toggled.connect(self._on_preview_side_crop_toggled)
         self.chk_preview_side_crop.setVisible(False)
+
         self.btn_side_crop_apply = QPushButton("적용")
+        self.btn_side_crop_apply.setObjectName("previewApplyBtn")
         self.btn_side_crop_apply.clicked.connect(self._on_side_crop_apply)
         self.btn_side_crop_apply.setVisible(False)
+
         self.btn_side_crop_cancel = QPushButton("취소")
         self.btn_side_crop_cancel.clicked.connect(self._on_side_crop_cancel)
         self.btn_side_crop_cancel.setVisible(False)
+
+        self.btn_preview_unmerge = QPushButton("합치지 않기")
+        self.btn_preview_unmerge.setToolTip("자동 병합된 양면 삽화를 다시 나눕니다")
+        self.btn_preview_unmerge.clicked.connect(self._on_preview_unmerge_clicked)
+        self.btn_preview_unmerge.setVisible(False)
+
+        self.btn_preview_merge = QPushButton("합치기")
+        self.btn_preview_merge.setToolTip("분리된 본문·삽화를 한 장으로 합칩니다")
+        self.btn_preview_merge.clicked.connect(self._on_preview_merge_clicked)
+        self.btn_preview_merge.setVisible(False)
+
+        self.btn_all_illustrations = QPushButton("삽화 한번에 보기")
+        self.btn_all_illustrations.setObjectName("allIllustBtn")
+        self.btn_all_illustrations.setToolTip("현재 삽화로 판정된 페이지를 4×3 그리드로 모아봅니다")
+        self.btn_all_illustrations.clicked.connect(self._open_illustration_gallery)
+
         preview_opts.addWidget(self.chk_preview_illustration)
         preview_opts.addWidget(self.chk_preview_illust_trim)
-        preview_opts.addWidget(self.btn_preview_unmerge)
-        preview_opts.addWidget(self.btn_preview_merge)
         preview_opts.addWidget(self.chk_preview_side_crop)
         preview_opts.addWidget(self.btn_side_crop_apply)
         preview_opts.addWidget(self.btn_side_crop_cancel)
+        preview_opts.addWidget(self.btn_preview_unmerge)
+        preview_opts.addWidget(self.btn_preview_merge)
         preview_opts.addStretch()
-        v.addLayout(preview_opts)
+        preview_opts.addWidget(self.btn_all_illustrations)
+        v.addWidget(self.preview_toolbar)
 
         self.lbl_preview_type = QLabel("폴더를 선택하세요")
         self.lbl_preview_type.setObjectName("statusMute")
@@ -303,31 +327,6 @@ class LayoutMixin():
 
         self.floating_nav = QFrame()
         self.floating_nav.setObjectName("floatingPreviewNav")
-        self.floating_nav.setStyleSheet(
-            "#floatingPreviewNav {"
-            "  background-color: rgba(24, 26, 34, 228);"
-            "  border: 1px solid rgba(255, 255, 255, 36);"
-            "  border-radius: 18px;"
-            "}"
-            "#floatingPreviewNav QPushButton {"
-            "  min-height: 26px;"
-            "  padding: 2px 10px;"
-            "  border-radius: 13px;"
-            "}"
-            "#floatingPreviewNav QSpinBox {"
-            "  min-height: 26px;"
-            "  padding: 0px 6px;"
-            "  margin: 0px;"
-            "  color: #f1f5f9;"
-            "  background-color: #2c2f3b;"
-            "  border: 1px solid rgba(255, 255, 255, 45);"
-            "  border-radius: 8px;"
-            "}"
-            "#floatingPreviewNav QLabel {"
-            "  color: #e2e8f0;"
-            "  background: transparent;"
-            "}"
-        )
         nav = QHBoxLayout(self.floating_nav)
         nav.setContentsMargins(10, 5, 10, 5)
         nav.setSpacing(6)
@@ -341,9 +340,6 @@ class LayoutMixin():
         self.spin_page_input.setFixedWidth(78)
         self.spin_page_input.setFixedHeight(28)
         self.spin_page_input.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.spin_page_input.lineEdit().setStyleSheet(
-            "padding: 0px; margin: 0px; border: none; background: transparent; color: #f1f5f9;"
-        )
         self.spin_page_input.valueChanged.connect(self._on_page_spin_changed)
 
         self.lbl_total_pages = QLabel("/ 0")

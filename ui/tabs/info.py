@@ -1,0 +1,65 @@
+from PySide6.QtCore import QUrl, Signal
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import QGroupBox, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
+
+version = "v0.0.3"
+
+update = """
+인식 결과 오탐색으로 글자가 가운데 정렬 되는 문제 해결
+인식 결과 오탐색으로 문맥이 이어지지 않는 문제 해결
+
+동일 옵션으로 적용 안됨 문제 해결
+
+프로그램 컬러 디자인 변경
+프리뷰 버튼 및 상태창 디자인 변경
+
+이미지 인식 최적화
+비동기 이미지 인식
+
+삽화 한번에 보기 버튼 추가
+삽화 합치기 버튼 추가
+추가 자르기 버튼 추가
+
+EPUB 재생성 버튼 추가
+백업 안내 라벨 추가
+
+정보탭 추가
+
+스플레시 추가
+"""
+
+github_url = "https://github.com/Minekmj/Mine-BookWalker-Downloader"
+releases_url = "https://github.com/Minekmj/Mine-BookWalker-Downloader/releases"
+
+class InfoTab(QWidget):
+    settingsChanged = Signal()
+
+    def __init__(self, initial_settings=None, parent=None):
+        super().__init__(parent)
+        initial_settings = initial_settings or {}
+        root = QVBoxLayout(self)
+        root.setSpacing(16)
+
+        info_group = QGroupBox("프로그램 정보 및 업데이트")
+        info_layout = QVBoxLayout(info_group)
+
+        info_layout.addWidget(QLabel(f"현재 버전: {version}"))
+        
+        links_layout = QHBoxLayout()
+        github_button = QPushButton("GitHub 페이지 바로가기")
+        github_button.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(github_url)))
+        releases_button = QPushButton("릴리스 바로가기")
+        releases_button.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(releases_url)))
+        links_layout.addWidget(github_button)
+        links_layout.addWidget(releases_button)
+        info_layout.addLayout(links_layout)
+
+        info_layout.addWidget(QLabel("업데이트 내역"))
+        self.update_notes = QPlainTextEdit()
+        self.update_notes.setReadOnly(True)
+        self.update_notes.setPlainText(
+            '\n'.join(update.splitlines()[1:])
+        )
+        info_layout.addWidget(self.update_notes)
+        root.addWidget(info_group)
+        

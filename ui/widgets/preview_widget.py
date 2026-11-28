@@ -141,7 +141,9 @@ class CutlinePreviewWidget(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.fillRect(self.rect(), QColor("#2e313d"))
+        painter.setBrush(QColor("#2e313d"))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawRoundedRect(self.rect(), 10, 10)
 
         if not self._pixmap or self._pixmap.isNull():
             painter.setPen(QColor("#6b7280"))

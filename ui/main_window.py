@@ -6,6 +6,7 @@ from core.config.paths import cleanup_session_tmp, cleanup_stale_tmp, ensure_app
 from core.config.settings import load_app_settings, save_app_settings
 from ui.tabs.convert import ConvertTab
 from ui.tabs.web_script import WebScriptTab
+from ui.tabs.info import InfoTab
 
 
 class MainWindow(QMainWindow):
@@ -24,12 +25,14 @@ class MainWindow(QMainWindow):
 
         self.tab_convert = ConvertTab(self.app_settings)
         self.tab_web = WebScriptTab(self.app_settings)
+        self.tab_info = InfoTab(self.app_settings)
 
         self.tab_convert.settingsChanged.connect(self._save_settings)
         self.tab_web.settingsChanged.connect(self._save_settings)
 
         self.tabs.addTab(self.tab_convert, "변환")
         self.tabs.addTab(self.tab_web, "다운로더")
+        self.tabs.addTab(self.tab_info, "정보")
 
     def _save_settings(self):
         self.app_settings.update(self.tab_convert.collect_settings())

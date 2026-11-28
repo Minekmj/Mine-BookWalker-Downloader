@@ -1,4 +1,8 @@
 from PySide6.QtWidgets import QMessageBox
+from shiboken6 import isValid
+
+from ui.dialogs.illustration_gallery_dialog import IllustrationGalleryDialog
+from ui.workers.preview_worker import build_gallery_items_for_parts
 
 
 class PreviewViewerMixin:
@@ -129,7 +133,7 @@ class PreviewViewerMixin:
                 self.preview_widget.set_hover_only(True)
                 self.preview_widget.set_cutline_enabled(show_cut)
                 self.preview_widget.set_qimage(display_qimg, edit_qimg=edit_qimg)
-            self._set_status_label(self.lbl_preview_type, "statusWarn", f"{fname}{sub_label} · 삽화 ({part.analysis_reason})")
+            self._set_status_label(self.lbl_preview_type, "statusWarn", f"{fname}{sub_label} · 삽화")
         else:
             self.chk_preview_illust_trim.setVisible(False)
             self.btn_preview_unmerge.setVisible(False)
@@ -140,6 +144,8 @@ class PreviewViewerMixin:
             self.preview_widget.set_cutline_enabled(show_cut)
             self.preview_widget.set_qimage(display_qimg)
             self._set_status_label(self.lbl_preview_type, "statusOk", f"{fname}{sub_label} · 본문 텍스트")
+
+        self._sync_gallery_from_preview(file_idx, sub_idx, parts)
 
     def _on_page_spin_changed(self, val: int):
         if 1 <= val <= len(self._preview_files):
@@ -210,3 +216,77 @@ class PreviewViewerMixin:
             QMessageBox.information(self, "안내", "다음 삽화를 찾지 못했습니다.")
         else:
             QMessageBox.information(self, "안내", "본문 텍스트 페이지를 찾지 못했습니다.")
+
+    def _sync_gallery_from_preview(self, file_idx: int, sub_idx: int, parts):
+        if not self._is_novel() or getattr(self, "_side_crop_editing", False):
+            return
+        if file_idx < 0 or file_idx >= len(self._preview_files):
+            return
+        by_file, scanned = self._ensure_gallery_cache()
+        items = build_gallery_items_for_parts(
+            file_path=self._preview_files[file_idx],
+            file_idx=file_idx,
+            parts=parts,
+            r_params=self._render_params(),
+            trim_overrides=self._illust_trim_overrides,
+        )
+        by_file[file_idx] = items
+        scanned.add(file_idx)
+
+        dlg = getattr(self, "_gallery_dialog", None)
+        if dlg is not None and isValid(dlg) and dlg.isVisible():
+            dlg.sync_file_items(file_idx, items)
+            dlg.set_active_page(file_idx, sub_idx)
+
+    def _on_gallery_file_scanned(self, file_idx: int, items: list):
+        by_file, scanned = self._ensure_gallery_cache()
+        by_file[file_idx] = items
+        scanned.add(file_idx)
+
+    def _open_illustration_gallery(self):
+        if not self._preview_files or not self._is_novel():
+            return
+        params_key = self._params_key()
+        cache_dir = self._ensure_analysis_cache(params_key)
+        by_file, scanned = self._ensure_gallery_cache()
+        snapshot = {
+            "params_key": params_key,
+            "cache_dir": cache_dir,
+            "cached_base_map": dict(self._analysis_cache),
+            "is_novel": self._is_novel(),
+            "analysis_params": self._analysis_params(),
+            "render_params": self._render_params(),
+            "split_large_images": self.chk_split_large.isChecked(),
+            "cover_crop_enabled": self.chk_cover_crop.isChecked(),
+            "cover_crop_rect": self._cover_crop_rect,
+            "classification_overrides": dict(self._classification_overrides),
+            "illust_trim_overrides": dict(self._illust_trim_overrides),
+            "illust_no_merge": dict(self._illust_no_merge),
+            "illust_side_crops": dict(self._illust_side_crops),
+            "no_auto_separate": dict(self._no_auto_separate),
+        }
+        dlg = getattr(self, "_gallery_dialog", None)
+        if dlg is None or not isValid(dlg):
+            dlg = IllustrationGalleryDialog(self)
+            dlg.pageAnalyzed.connect(self._on_search_page_analyzed)
+            dlg.fileScanned.connect(self._on_gallery_file_scanned)
+            dlg.jumpRequested.connect(self._jump_to_preview_page)
+            self._gallery_dialog = dlg
+
+        dlg.load_and_scan(
+            self._preview_files,
+            snapshot,
+            by_file,
+            scanned,
+            (self._cur_file_idx, self._cur_sub_idx),
+        )
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+
+    def _jump_to_preview_page(self, file_idx: int, sub_idx: int):
+        if 0 <= file_idx < len(self._preview_files):
+            self._side_crop_editing = False
+            self._cur_file_idx = file_idx
+            self._cur_sub_idx = max(0, sub_idx)
+            self._refresh_preview()

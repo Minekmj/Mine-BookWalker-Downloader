@@ -237,7 +237,24 @@ class NovelMixin():
 
         def original_loader(p_no: int):
             p = path_by_page.get(p_no)
-            return load_image_rgb(p) if p is not None and p.is_file() else None
+            if p is None or not p.is_file():
+                return None
+            raw = load_image_rgb(p)
+            meta = part_meta_by_page.get(p_no)
+            if meta is not None:
+                meta_p = meta[2]
+                if not meta_p.is_illustration:
+                    temp_part = SplitPart(
+                        raw,
+                        meta_p.split_note,
+                        meta_p.is_illustration,
+                        meta_p.analysis_reason,
+                        header_cut_applied=meta_p.header_cut_applied,
+                        detected_header_cut_y=meta_p.detected_header_cut_y,
+                        is_mini_illust=meta_p.is_mini_illust,
+                    )
+                    return prepare_text_ocr_image(temp_part, pipeline_params)
+            return raw
 
         if transcriber is not None and epub_out is not None:
             self._run_final_gemini_check(
