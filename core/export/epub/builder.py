@@ -68,7 +68,8 @@ def build_epub(epub_path: Path, book_title: str, chapters: List[EpubChapter], de
     nav_items, ncx_points = build_navigation_points(chapter_xhtml, chapter_subsections)
     cover_file = ("Text/cover.xhtml", "Cover", build_cover_xhtml()) if has_cover else None
 
-    nav_xhtml = build_nav_xhtml(nav_items, has_cover, body_start)
+    toc_ch_title = next((title for _, title, _ in chapter_xhtml if title and TOC_TITLE_RE.match(title)), "目次")
+    nav_xhtml = build_nav_xhtml(nav_items, has_cover, body_start, toc_title=toc_ch_title)
     ncx = build_ncx(book_uuid, safe_title, ncx_points)
     opf = build_package_documents(book_uuid, safe_title, modified, has_cover, cover_file, chapter_xhtml, registry.order)
     write_epub_archive(epub_path, opf, ncx, nav_xhtml, generate_epub_css(cfg), cover_file, chapter_xhtml, registry.order)

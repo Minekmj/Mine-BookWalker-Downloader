@@ -42,10 +42,11 @@ def build_navigation_points(chapter_xhtml, chapter_subsections):
     return nav_items, ncx_points
 
 
-def build_nav_xhtml(nav_items: List[str], has_cover: bool, body_start: str) -> str:
+def build_nav_xhtml(nav_items: List[str], has_cover: bool, body_start: str, toc_title: str = "目次") -> str:
+    safe_toc = _xml_safe(toc_title or "目次")
     return ('<?xml version="1.0" encoding="utf-8"?>\n<!DOCTYPE html>\n'
-        '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="ja" xml:lang="ja"><head><meta charset="utf-8"/><title>Table of Contents</title><link rel="stylesheet" type="text/css" href="../Styles/styles.css"/></head>'
-        '<body epub:type="frontmatter"><nav epub:type="toc" id="toc" role="doc-toc"><h1>Table of Contents</h1><ol>' + ''.join(nav_items) + '</ol></nav>'
+        f'<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="ja" xml:lang="ja"><head><meta charset="utf-8"/><title>{safe_toc}</title><link rel="stylesheet" type="text/css" href="../Styles/styles.css"/></head>'
+        f'<body epub:type="frontmatter"><nav epub:type="toc" id="toc" role="doc-toc"><h1>{safe_toc}</h1><ol>' + ''.join(nav_items) + '</ol></nav>'
         '<nav epub:type="landmarks" id="landmarks" hidden=""><ol>' + ('<li><a epub:type="cover" href="cover.xhtml">Cover</a></li>' if has_cover else '') +
         (f'<li><a epub:type="bodymatter" href="{body_start}">Start of Body</a></li>' if body_start else '') + '</ol></nav></body></html>')
 

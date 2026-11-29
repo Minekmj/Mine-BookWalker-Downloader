@@ -20,7 +20,7 @@ from core.vision.image_utils import (
     save_tmp_image,
 )
 from core.vision.novel_detector import SplitPart
-from core.vision.page_pipeline import compute_base_parts, default_illust_trim_enabled, render_illustration_image, split_illustration_side_crop
+from core.vision.page_pipeline import compute_base_parts, default_illust_trim_enabled, prepare_text_ocr_image, render_illustration_image, split_illustration_side_crop
 from core.config.paths import SESSION_TMP
 from ui.workers.entries import EntryMixin
 from ui.workers.novel import NovelMixin
@@ -31,7 +31,12 @@ from ui.workers.review import ReviewMixin
 class ProcessWorker(EntryMixin, NovelMixin, ReviewMixin, QThread):
     progress = Signal(int, int)
     progress_stage = Signal(str)
-    token_usage = Signal(int, int, int)
+    token_usage = Signal(int, int, int, int)
+    pages_initialized = Signal(list)
+    page_status = Signal(int, str, str, str)
+    page_image_updated = Signal(int, str)
+    chapters_updated = Signal(list)
+    run_tmp_ready = Signal(str)
     log = Signal(str)
     review_needed = Signal(object)
     correction_preview_needed = Signal(object)
@@ -45,6 +50,20 @@ class ProcessWorker(EntryMixin, NovelMixin, ReviewMixin, QThread):
         self._review_event = threading.Event()
         self._review_decision = {}
         self._run_tmp_dir: Optional[Path] = None
+
+    def _log_and_track(self, msg: str):
+        self.log.emit(msg)
+        import re
+        is_err = any(tok in msg for tok in ("오류", "실패", "에러", "503", "504", "429", "UNAVAILABLE", "DEADLINE_EXCEEDED"))
+        if is_err:
+            m_list = re.search(r"\[([0-9,\s]+)\]", msg)
+            if m_list:
+                for tok in m_list.group(1).split(","):
+                    tok = tok.strip()
+                    if tok.isdigit():
+                        self.page_status.emit(int(tok), "에러", msg, "")
+            for m_p in re.finditer(r"\bp(\d+)\b", msg):
+                self.page_status.emit(int(m_p.group(1)), "에러", msg, "")
 
     def cancel(self):
         self._cancelled = True
@@ -96,6 +115,7 @@ class ProcessWorker(EntryMixin, NovelMixin, ReviewMixin, QThread):
         run_tmp = SESSION_TMP / f"run_{int(time.time() * 1000)}"
         run_tmp.mkdir(parents=True, exist_ok=True)
         self._run_tmp_dir = run_tmp
+        self.run_tmp_ready.emit(str(run_tmp))
         try:
             files = list_images_in_folder(self.opts.input_dir)
             if not files:
@@ -182,14 +202,19 @@ class ProcessWorker(EntryMixin, NovelMixin, ReviewMixin, QThread):
                 part_entries = []
                 for part_index, (part, fp, blank, is_illustration, analysis_reason) in enumerate(expanded_items):
                     part_path = None
+                    img_to_save = part.image
+                    hcut_done = bool(part.header_cut_applied)
+                    if self.opts.mode == "novel" and not blank and not is_illustration:
+                        img_to_save = prepare_text_ocr_image(part, pipeline_params)
+                        hcut_done = True
                     if not blank:
-                        part_path = save_tmp_image(part.image, run_tmp / f"part_{index:05d}_{part_index:02d}.png")
+                        part_path = save_tmp_image(img_to_save, run_tmp / f"part_{index:05d}_{part_index:02d}.png")
                     meta = SplitPart(
                         None,
                         part.split_note,
                         is_illustration,
                         analysis_reason,
-                        header_cut_applied=part.header_cut_applied,
+                        header_cut_applied=hcut_done,
                         detected_header_cut_y=part.detected_header_cut_y,
                         is_mini_illust=part.is_mini_illust,
                         image_path=part_path,
@@ -252,7 +277,8 @@ class ProcessWorker(EntryMixin, NovelMixin, ReviewMixin, QThread):
             self.failed.emit(err_msg)
         finally:
             self._run_tmp_dir = None
-            shutil.rmtree(run_tmp, ignore_errors=True)
+            if self.opts.mode != "novel":
+                shutil.rmtree(run_tmp, ignore_errors=True)
             gc.collect()
 
     def _prepare_illustration(

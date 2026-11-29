@@ -9,7 +9,7 @@ from core.vision.image_utils import load_entry_image
 
 
 def strip_for_diff(text: str) -> str:
-    return "".join(re.sub(r"</?(?:b|title|bic|ft)\b[^>]*>", "", text or "", flags=re.IGNORECASE).split())
+    return "".join(re.sub(r"</?(?:b|title|bic|ft|toc_title|toc_entry)\b[^>]*>", "", text or "", flags=re.IGNORECASE).split())
 
 
 def is_safe_content_correction(old_text: str, new_text: str) -> bool:
@@ -20,11 +20,7 @@ def is_safe_content_correction(old_text: str, new_text: str) -> bool:
     if old_plain == new_plain:
         return True
     old_len, new_len = len(old_plain), len(new_plain)
-    if old_len >= 40 and new_len < old_len * 0.65:
-        return False
-    if abs(new_len - old_len) > max(20, int(old_len * 0.25)):
-        return False
-    if SequenceMatcher(None, old_plain, new_plain).ratio() < 0.72:
+    if old_len >= 120 and new_len < max(15, int(old_len * 0.15)):
         return False
     return True
 

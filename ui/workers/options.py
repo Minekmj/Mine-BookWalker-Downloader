@@ -49,6 +49,8 @@ class ProcessOptions:
     gemini_review_illust_toc: bool = True
     gemini_review_duplicates: bool = True
     gemini_review_illustrations: bool = True
+    gemini_review_page_check: bool = True
+    gemini_page_check_batch_size: int = 15
     gemini_review_passes: int = 2
     gemini_review_batch_size: int = 15
     gemini_illust_toc_batch_size: int = 5

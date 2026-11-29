@@ -2,9 +2,21 @@ from PySide6.QtCore import QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QGroupBox, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
 
-version = "v0.0.3"
-
+version = "v0.1.0"
 update = """
+__v0.1.0__
+검수 강화
+    * 기존 검수에서 전체 쓰기 권한으로 인한 환각이 강해 이를 수정
+    * 검수 과정 중 잘못된 위치에 목차를 삽입하는 문제 수정
+    * 검수를 한번 더 검수하여 환각 감소
+    * 검수 캐쉬를 하여 토큰 절약
+    * 목차 검수를 먼저하여 목차 검수 결과로 검수
+로그 뷰어 변경
+    * 로그를 창으로 바꾸어 디자인
+    * 탭으로 나눔
+    * 비교 기능 추가
+
+__v0.0.3__
 인식 결과 오탐색으로 글자가 가운데 정렬 되는 문제 해결
 인식 결과 오탐색으로 문맥이 이어지지 않는 문제 해결
 

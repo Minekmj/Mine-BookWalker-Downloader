@@ -6,6 +6,7 @@ from typing import Callable, Dict, List, Optional
 from PIL import Image
 
 from core.gemini.markup import _is_json_parse_error
+from core.gemini.prompts import CONTENT_REVIEW_PROMPT_TEMPLATE, PAGE_CHECK_PROMPT, VERIFY_REVIEW_COMMANDS_PROMPT
 from core.gemini.review.base import _HANGUL_RE, is_retryable_review_error
 
 
@@ -20,6 +21,8 @@ class ContentReviewMixin:
         log_cb: Optional[Callable[[str], None]] = None,
         original_loader: Optional[Callable[[int], Optional[Image.Image]]] = None,
         batch_size: int = 15,
+        on_batch_done: Optional[Callable[[Dict], None]] = None,
+        printed_toc: Optional[List[str]] = None,
     ) -> Dict:
         from google.genai import types
         schema = {
@@ -42,35 +45,15 @@ class ContentReviewMixin:
             "required": ["corrections", "issues"],
         }
         check_names = {
-            "ocr": "明らかなOCR誤字の最小限の修正",
+            "ocr": "明らかなOCR誤字・脱字の修正",
             "paragraphs": "連結された段落・セリフ・見出しの改行(\\n)復元",
             "headings": "章見出しと小見出しの確認",
             "toc": "目次項目と本文見出しの一致確認",
-            "duplicates": "同一page_no内部のみの明らかな重複出力確認（他ページとの比較禁止）",
+            "duplicates": "同一page_no内部のみの明らかな重複出力削除",
             "illustrations": "挿絵順序・周辺文脈の確認",
         }
-        prompt = (
-            "あなたは日本語電子書籍の最終校正担当者です。以下のOCR済みページテキストを校正し、修正が必要なページのみをcorrectionsに返してください。\n"
-            "厳守事項（違反禁止）：\n"
-            "0. 各page_noは完全に独立して個別に判定してください。他のページ（前後のpage_no）を気にしたり、他ページと文章を繋げたり・比較・移動・統合・重複削除することは絶対禁止です。原文の文章・記号・段落を絶対に毀損・削除・書き換えしないでください。\n"
-            "1. ページ冒頭や末尾が文の途中で途切れていても、それは前のページから続いているか次のページへ続いているだけの正常な書籍仕様です。絶対に文脈から続きや前の語句を補完・完結・推測・創作・延長・単語追加・削除・前後ページ間移動しないでください。\n"
-            "2. 韓国語・英語など他の言語へ翻訳・変換することは絶対禁止です。出力はすべて日本語のみで行ってください。\n"
-            "3. 各page_noのcorrected_textには変更箇所だけを抜粋するのではなく、必ずそのpage_noの最初から最後までの全段落・全文を省略せずに出力してください。元のそのページの文字数をほぼ完全に保ったまま、(a)抜けた改行(\\n)の挿入、および(b)1〜2文字程度の明白な文字化け誤字の最小修正のみを行ってください。場面転換記号・区切り記号・番号表記（例：(1/23)、(1)、1/23、◆、＊、※、─── 等）を「不要」と判断して削除・改変することは絶対禁止です。\n"
-            "4. 最重要校正項目 — 段落の改行(\\n)抜けの修正：\n"
-            "   needs_paragraph_split=trueのページや、100文字以上の長い塊になっている行を特に注意して確認してください。\n"
-            "   (1) 地の文とセリフ（例：……だった。「……」または「……」……だった。）が改行なしで繋がっている場合、\n"
-            "   (2) 異なるセリフ（「……」「……」など）が1行に繋がっている場合、\n"
-            "   (3) 章見出し・小見出し・場面転換記号が本文と1行に繋がっている場合、\n"
-            "   (4) 文末（。/！/？）の後で場面・話題・主語が切り替わり、本来なら段落が分かれるべき箇所で改行が抜けている場合、\n"
-            "   必ず適切な境界に改行(\\n)を入れて段落を分割してください。\n"
-            "   文字を1文字も変えずに改行(\\n)のみを補う修正も非常に重要ですので、issuesに書くだけで終わらせず、必ずcorrectionsに修正後の全段落を入れて返してください。\n"
-            "5. <title>...</title>は章タイトル候補、<bic>...</bic>は区分者・小見出し候補マーカーです。入力テキストに<title>...</title>、<bic>...</bic>、または<b>...</b>が含まれている場合は、修正後もそのまま保持してください（誤って別タグになっていた場合のみ<title>と<bic>を相互修正可）。\n"
-            "6. 修正が不要なページはcorrectionsに入れないでください。\n"
-            "各ページのJSON直後に添付された原本ページ画像（PAGE <page_no>）と必ず1文字ずつ照合してください。画像に実際には印刷されていないハルシネーション（勝手に補完された文・捏造された語句・順序が入れ替わった文）がJSON内にある場合は、必ず画像に印刷されている正確な内容・順序どおりに修正してください。\n"
-            "点検項目: " + " / ".join(check_names.get(item, item) for item in checks) + "。\n"
-            "reasonとissuesは必ず簡潔な韓国語（한국어）で記述してください。ただしcorrected_textは必ず原本の日本語のみを出力してください。\n"
-            "指定されたJSON形式のみを出力してください。"
-        ) + self._extra_prompt("prompt_extra_content_review") + "DATA: "
+        checks_text = " / ".join(check_names.get(item, item) for item in checks)
+        prompt = CONTENT_REVIEW_PROMPT_TEMPLATE.format(checks_text=checks_text) + self._extra_prompt("prompt_extra_content_review") + "DATA: "
         batches: List[List[Dict]] = []
         cur_batch: List[Dict] = []
         cur_chars = 0
@@ -97,10 +80,21 @@ class ContentReviewMixin:
         done_count = 0
 
         def run_payload_resilient(payload: List[Dict], label: str) -> Dict:
-            contents = [prompt]
+            contents = ["DATA:"]
+            if printed_toc:
+                contents.append("PRINTED_TOC: " + json.dumps(printed_toc, ensure_ascii=False))
             for page in payload:
                 p_no = int(page.get("page_no", 0))
-                contents.append(f"### PAGE {p_no} ###\n" + json.dumps(page, ensure_ascii=False, separators=(",", ":")))
+                page_obj = {"lines": page.get("lines", {})}
+                if page.get("needs_paragraph_split"):
+                    page_obj["needs_paragraph_split"] = True
+                if page.get("previous_error"):
+                    page_obj["previous_error"] = page["previous_error"]
+                for k, v in page.items():
+                    if str(k).startswith("result"):
+                        page_obj[k] = v
+                wrapped = {f"page{p_no}": page_obj}
+                contents.append(f"### PAGE {p_no} ###\n" + json.dumps(wrapped, ensure_ascii=False, separators=(",", ":")))
                 if original_loader is not None and p_no > 0:
                     img = original_loader(p_no)
                     if img is not None:
@@ -109,7 +103,22 @@ class ContentReviewMixin:
                         buf = io.BytesIO()
                         thumb.save(buf, format="JPEG", quality=85, optimize=True)
                         contents.append(types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg"))
-            config = self._make_config(types, 1.0, 32768, schema, "HIGH")
+            cfg_kwargs = {
+                "system_instruction": prompt,
+                "temperature": 0.5,
+                "max_output_tokens": 32768,
+                "response_mime_type": "application/json",
+            }
+            if hasattr(types, "ThinkingConfig"):
+                try:
+                    ml = (self.model_name or "").lower()
+                    if "gemini-3" in ml:
+                        cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level="HIGH")
+                    elif "gemini-2.5" in ml:
+                        cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=8192)
+                except Exception:
+                    pass
+            config = types.GenerateContentConfig(**cfg_kwargs)
             try:
                 data = self._generate_json_with_retry(
                     contents=contents,
@@ -118,8 +127,32 @@ class ContentReviewMixin:
                     log_cb=log_cb,
                     label=label,
                     fast_fail_on_json_error=len(payload) > 1,
+                    fast_fail_on_empty_streak=2 if len(payload) > 1 else 0,
                 )
-                return data if isinstance(data, dict) else {"corrections": [], "issues": []}
+                if not isinstance(data, dict):
+                    return {"corrections": [], "issues": []}
+                if "corrections" in data and isinstance(data["corrections"], list):
+                    return data
+                import re as _re
+                parsed_corrs = []
+                explain_raw = data.get("explain") if isinstance(data.get("explain"), dict) else {}
+                explain_by_page = {}
+                for ek, ev in explain_raw.items():
+                    em = _re.search(r"(\d+)", str(ek))
+                    if em and str(ev or "").strip():
+                        explain_by_page[int(em.group(1))] = str(ev).strip()
+                src_map = data.get("pages") if isinstance(data.get("pages"), dict) else data
+                for k, v in (src_map or {}).items():
+                    if str(k) in ("explain", "issues"):
+                        continue
+                    m_p = _re.search(r"(\d+)", str(k))
+                    if not m_p:
+                        continue
+                    p_num = int(m_p.group(1))
+                    cmds = v.get("commands") if isinstance(v, dict) else (v if isinstance(v, list) else None)
+                    if isinstance(cmds, list) and cmds:
+                        parsed_corrs.append({"page_no": p_num, "commands": cmds, "reason": explain_by_page.get(p_num, "")})
+                return {"corrections": parsed_corrs, "issues": list(data.get("issues", []) or [])}
             except InterruptedError:
                 raise
             except Exception as exc:
@@ -158,6 +191,8 @@ class ContentReviewMixin:
                     try:
                         batch_idx, data = fut.result()
                         results_by_idx[batch_idx] = data if isinstance(data, dict) else {}
+                        if on_batch_done is not None and isinstance(data, dict):
+                            on_batch_done(data)
                     except InterruptedError:
                         raise
                     except Exception as exc:
@@ -182,6 +217,8 @@ class ContentReviewMixin:
                 try:
                     _, data = run_batch(b_idx, batches[b_idx])
                     results_by_idx[b_idx] = data if isinstance(data, dict) else {}
+                    if on_batch_done is not None and isinstance(data, dict):
+                        on_batch_done(data)
                     if log_cb:
                         log_cb(f"[내용 검수 {b_idx + 1}/{total_batches} 복구 성공]")
                 except InterruptedError:
@@ -209,14 +246,223 @@ class ContentReviewMixin:
                 continue
             if page_no not in page_orig_map or page_no in seen:
                 continue
+            cmds = item.get("commands")
+            if isinstance(cmds, list) and cmds:
+                corrections.append({"page_no": page_no, "commands": cmds, "reason": str(item.get("reason", "")).strip()})
+                seen.add(page_no)
+                continue
             corrected = str(item.get("corrected_text", "")).strip()
-            if not corrected:
-                continue
-            orig_txt = page_orig_map[page_no]
-            if not _HANGUL_RE.search(orig_txt) and _HANGUL_RE.search(corrected):
-                if log_cb:
-                    log_cb(f"[번역 차단] p{page_no}: 검수 결과에 한국어가 포함되어 반영하지 않음")
-                continue
-            corrections.append({"page_no": page_no, "corrected_text": corrected, "reason": str(item.get("reason", "")).strip()})
-            seen.add(page_no)
+            if corrected:
+                orig_txt = page_orig_map[page_no]
+                if not _HANGUL_RE.search(orig_txt) and _HANGUL_RE.search(corrected):
+                    continue
+                corrections.append({"page_no": page_no, "corrected_text": corrected, "reason": str(item.get("reason", "")).strip()})
+                seen.add(page_no)
         return {"corrections": corrections, "issues": list(dict.fromkeys(all_issues))[:30]}
+
+
+    def verify_review_commands(
+        self,
+        verify_items: List[Dict],
+        cancelled_fn: Optional[Callable[[], bool]] = None,
+        max_concurrent: int = 4,
+        log_cb: Optional[Callable[[str], None]] = None,
+        original_loader: Optional[Callable[[int], Optional[Image.Image]]] = None,
+        batch_size: int = 10,
+    ) -> set:
+        if not verify_items:
+            return set()
+        from google.genai import types
+        schema = {
+            "type": "OBJECT",
+            "properties": {
+                "result": {"type": "STRING"},
+                "reject": {"type": "ARRAY", "items": {"type": "STRING"}},
+            },
+            "required": ["result", "reject"],
+        }
+        prompt = VERIFY_REVIEW_COMMANDS_PROMPT
+        bs = max(1, int(batch_size))
+        batches = [verify_items[i:i + bs] for i in range(0, len(verify_items), bs)]
+        rejected_ids = set()
+        key_cap = max(1, self.pool.slot_count() * 2) if hasattr(self.pool, "slot_count") else 2
+        workers = max(1, min(key_cap, int(max_concurrent), len(batches)))
+
+        def run_verify_batch(b_idx: int, batch: List[Dict]) -> set:
+            contents = ["DATA:"]
+            for item in batch:
+                p_no = int(item["page_no"])
+                cmd_lines = [
+                    f"<{c['id']}> func={c['func']} A={json.dumps(c.get('A',''), ensure_ascii=False)} B={json.dumps(c.get('B',''), ensure_ascii=False)} T={json.dumps(c.get('T',''), ensure_ascii=False)} D={json.dumps(c.get('D',''), ensure_ascii=False)} C={c.get('C',1)}"
+                    for c in item["commands"]
+                ]
+                contents.append(
+                    f"### PAGE {p_no} ###\nTEXT:\n{item['text']}\nCOMMANDS:\n" + "\n".join(cmd_lines)
+                )
+                if original_loader is not None and p_no > 0:
+                    img = original_loader(p_no)
+                    if img is not None:
+                        thumb = img.convert("RGB")
+                        thumb.thumbnail((1100, 1400), Image.Resampling.LANCZOS)
+                        buf = io.BytesIO()
+                        thumb.save(buf, format="JPEG", quality=85, optimize=True)
+                        contents.append(types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg"))
+            config = self._make_config(types, 0.2, 8192, schema, "HIGH")
+            if hasattr(config, "model_copy"):
+                config = config.model_copy(update={"system_instruction": prompt})
+            data = self._generate_json_with_retry(
+                contents=contents,
+                config=config,
+                cancelled_fn=cancelled_fn,
+                log_cb=log_cb,
+                label=f"수정 명령 체크 {b_idx + 1}/{len(batches)}",
+                max_attempts=2,
+            )
+            if not isinstance(data, dict):
+                return set()
+            if str(data.get("result", "")).strip().lower() == "none":
+                return set()
+            return {str(x).strip().lstrip("<").rstrip(">") for x in (data.get("reject", []) or []) if str(x).strip()}
+
+        ex = ThreadPoolExecutor(max_workers=workers)
+        try:
+            futs = {ex.submit(run_verify_batch, idx, b): idx for idx, b in enumerate(batches)}
+            pending = set(futs.keys())
+            while pending:
+                if cancelled_fn and cancelled_fn():
+                    ex.shutdown(wait=False, cancel_futures=True)
+                    raise InterruptedError("취소됨")
+                done, pending = wait(pending, timeout=0.25, return_when=FIRST_COMPLETED)
+                for fut in done:
+                    try:
+                        rejected_ids.update(fut.result())
+                    except InterruptedError:
+                        raise
+                    except Exception as exc:
+                        if log_cb:
+                            log_cb(f"[수정 명령 체크 오류 · 통과 처리] {exc}")
+        except BaseException:
+            ex.shutdown(wait=False, cancel_futures=True)
+            raise
+        else:
+            ex.shutdown(wait=True)
+        return rejected_ids
+
+
+    def check_pages_after_review(
+        self,
+        pages: List[Dict],
+        cancelled_fn: Optional[Callable[[], bool]] = None,
+        max_concurrent: int = 4,
+        progress_cb: Optional[Callable[[int, int], None]] = None,
+        log_cb: Optional[Callable[[str], None]] = None,
+        original_loader: Optional[Callable[[int], Optional[Image.Image]]] = None,
+        batch_size: int = 15,
+    ) -> Dict[int, str]:
+        if not pages:
+            return {}
+        from google.genai import types
+        import re as _re
+
+        bs = max(1, int(batch_size))
+        batches = [pages[i:i + bs] for i in range(0, len(pages), bs)]
+        total_batches = len(batches)
+        key_cap = max(1, self.pool.slot_count() * 2) if hasattr(self.pool, "slot_count") else 2
+        workers = max(1, min(key_cap, int(max_concurrent), total_batches))
+
+        prompt = PAGE_CHECK_PROMPT
+
+        failed_map: Dict[int, str] = {}
+        done_count = 0
+
+        def run_check_batch(b_idx: int, batch: List[Dict]) -> Dict[int, str]:
+            contents = ["DATA:"]
+            valid_pages = set()
+            for page in batch:
+                p_no = int(page.get("page_no", 0))
+                valid_pages.add(p_no)
+                contents.append(f"### PAGE p{p_no} ###\n{page.get('text', '')}")
+                if original_loader is not None and p_no > 0:
+                    img = original_loader(p_no)
+                    if img is not None:
+                        thumb = img.convert("RGB")
+                        thumb.thumbnail((1100, 1400), Image.Resampling.LANCZOS)
+                        buf = io.BytesIO()
+                        thumb.save(buf, format="JPEG", quality=85, optimize=True)
+                        contents.append(types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg"))
+            cfg_kwargs = {
+                "system_instruction": prompt,
+                "temperature": 0.2,
+                "max_output_tokens": 8192,
+                "response_mime_type": "application/json",
+            }
+            if hasattr(types, "ThinkingConfig"):
+                try:
+                    ml = (self.model_name or "").lower()
+                    if "gemini-3" in ml:
+                        cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level="HIGH")
+                    elif "gemini-2.5" in ml:
+                        cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=8192)
+                except Exception:
+                    pass
+            config = types.GenerateContentConfig(**cfg_kwargs)
+            try:
+                data = self._generate_json_with_retry(
+                    contents=contents,
+                    config=config,
+                    cancelled_fn=cancelled_fn,
+                    log_cb=log_cb,
+                    label=f"페이지 체크 {b_idx + 1}/{total_batches}",
+                    max_attempts=2,
+                )
+            except InterruptedError:
+                raise
+            except Exception as exc:
+                if log_cb:
+                    log_cb(f"[페이지 체크 {b_idx + 1}/{total_batches} 오류 · 전체 True 처리] {exc}")
+                return {}
+
+            out: Dict[int, str] = {}
+            if not isinstance(data, dict):
+                return out
+            for k, v in data.items():
+                m = _re.search(r"(\d+)", str(k))
+                if not m:
+                    continue
+                p_num = int(m.group(1))
+                if p_num not in valid_pages:
+                    continue
+                st = v.get("state", True) if isinstance(v, dict) else v
+                if isinstance(st, str):
+                    is_ok = st.strip().lower() != "false"
+                else:
+                    is_ok = bool(st)
+                if not is_ok:
+                    out[p_num] = ""
+            return out
+
+        ex = ThreadPoolExecutor(max_workers=workers)
+        try:
+            futs = {ex.submit(run_check_batch, idx, b): idx for idx, b in enumerate(batches)}
+            pending = set(futs.keys())
+            while pending:
+                if cancelled_fn and cancelled_fn():
+                    ex.shutdown(wait=False, cancel_futures=True)
+                    raise InterruptedError("취소됨")
+                done, pending = wait(pending, timeout=0.25, return_when=FIRST_COMPLETED)
+                for fut in done:
+                    try:
+                        failed_map.update(fut.result())
+                    except InterruptedError:
+                        raise
+                    except Exception:
+                        pass
+                    done_count += 1
+                    if progress_cb:
+                        progress_cb(done_count, total_batches)
+        except BaseException:
+            ex.shutdown(wait=False, cancel_futures=True)
+            raise
+        else:
+            ex.shutdown(wait=True)
+        return failed_map

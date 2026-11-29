@@ -209,38 +209,11 @@ class LayoutMixin():
         btn_row.addWidget(self.btn_epub_only)
         v.addLayout(btn_row)
 
-        log_row = QHBoxLayout()
-        log_row.setSpacing(8)
-        
-        self.btn_log_toggle = QPushButton("▶ 변환 로그")
-        self.btn_log_toggle.setCheckable(True)
-        self.btn_log_toggle.setObjectName("logToggleBtn")
-        self.btn_log_toggle.setMinimumHeight(34)
-        self.btn_log_toggle.toggled.connect(self._set_log_expanded)
         self.progress_bar = QProgressBar()
         self.progress_bar.setFixedHeight(18)
         self.progress_bar.setVisible(False)
-        log_row.addWidget(self.btn_log_toggle)
-        log_row.addWidget(self.progress_bar, 1)
-        
-        v.addLayout(log_row)
-
-        self.lbl_token_usage = QLabel("토큰 사용량 · 입력 0 · 출력 0 · 합계 0")
-        self.lbl_token_usage.setObjectName("hintLabel")
-        self.lbl_token_usage.setVisible(False)
-        v.addWidget(self.lbl_token_usage)
-
-        self.log_box = ColorLogBox()
-        self.log_box.setMinimumHeight(140)
-        self.log_box.setVisible(False)
-        v.addWidget(self.log_box)
+        v.addWidget(self.progress_bar)
         return w
-
-    def _set_log_expanded(self, expanded: bool):
-        self.log_box.setVisible(expanded)
-        self.progress_bar.setVisible(expanded)
-        self.lbl_token_usage.setVisible(expanded)
-        self.btn_log_toggle.setText("▼ 변환 로그" if expanded else "▶ 변환 로그")
 
     def _build_preview_group(self) -> QGroupBox:
         box = QGroupBox("미리보기")

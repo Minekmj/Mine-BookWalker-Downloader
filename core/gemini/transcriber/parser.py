@@ -7,7 +7,7 @@ from core.gemini.markup import (
     strip_ruby_tags,
     strip_structure_tags,
 )
-from core.ocr import OCRParagraph, TextSpan, clean_japanese_ocr_artifacts, is_scene_break_text
+from core.ocr import OCRParagraph, TextSpan, clean_japanese_ocr_artifacts, is_scene_break_text, merge_consecutive_special_paragraphs
 
 _HANGUL_CHAR_RE = re.compile(r"[\uAC00-\uD7A3]")
 
@@ -113,3 +113,67 @@ def parse_page_paragraphs(raw_paras: List[dict], ends_open: bool, p_no: int, lan
                 )
                 next_order += 1
     return para_objs
+
+
+
+def parse_line_dict_paragraphs(line_dict: dict, p_no: int, language: str) -> List[OCRParagraph]:
+    if not isinstance(line_dict, dict):
+        return []
+    def _sort_key(kv):
+        k = str(kv[0]).strip()
+        m = re.search(r"(\d+)", k)
+        return (0, int(m.group(1)), k) if m else (1, 0, k)
+
+    para_objs: List[OCRParagraph] = []
+    for k, raw_val in sorted(line_dict.items(), key=_sort_key):
+        txt = clean_japanese_ocr_artifacts(strip_ruby_tags(str(raw_val or "").strip()), language)
+        if not txt:
+            continue
+        segments = extract_tagged_segments(txt)
+        if not segments:
+            segments = [(strip_structure_tags(txt), "")]
+        for sub_txt, seg_tag in segments:
+            sub_clean = strip_structure_tags(sub_txt).strip()
+            if not sub_clean:
+                continue
+            is_sb = is_scene_break_text(sub_clean) and seg_tag not in ("title", "bic")
+            if is_sb:
+                spans = [TextSpan(re.sub(r"</?b>", "", sub_clean, flags=re.IGNORECASE), False)]
+                para_objs.append(
+                    OCRParagraph(
+                        spans=spans,
+                        is_scene_break=True,
+                        block_type="scene_break",
+                        reading_order=len(para_objs),
+                    )
+                )
+                continue
+            bt = "paragraph"
+            is_h = False
+            hl = 0
+            if seg_tag == "toc_title":
+                bt = "toc_title"
+            elif seg_tag == "toc_entry":
+                bt = "toc_entry"
+            elif seg_tag == "title":
+                bt = "chapter_heading"
+                is_h = True
+                hl = 1
+            elif seg_tag == "bic":
+                bt = "divider"
+                is_h = True
+                hl = 2
+            para_objs.append(
+                OCRParagraph(
+                    spans=parse_inline_bold_spans(sub_clean, whole_bold=False),
+                    is_scene_break=False,
+                    is_heading=is_h,
+                    heading_level=hl,
+                    block_type=bt,
+                    reading_order=len(para_objs),
+                    is_toc_entry=(seg_tag == "toc_entry"),
+                    is_toc_candidate=(seg_tag == "title"),
+                    is_bic_candidate=(seg_tag == "bic"),
+                )
+            )
+    return merge_consecutive_special_paragraphs(para_objs)

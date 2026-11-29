@@ -2,13 +2,13 @@ import hashlib
 
 from core.config.paths import DIR_OUT
 from core.export.epub import deduplicate_entries, is_chapter_heading, read_epub_structure, validate_epub_package
-from core.export.epub.chapters import _ordered_paragraphs
-from core.export.epub.headings import is_printed_toc_page
+from core.export.epub.chapters import _collect_printed_toc_titles, _ordered_paragraphs
+from core.export.epub.headings import is_printed_toc_page, is_toc_title_text
 from core.export.epub.styles import EpubDesignConfig
 from core.export.epub.text_utils import _plain_key
 from core.export.exporters import export_light_novel, save_ocr_backup
-from core.ocr import TextSpan
-from core.vision.image_utils import get_image_size
+from core.ocr import OCRParagraph, TextSpan
+from core.vision.image_utils import get_image_size, load_entry_image
 
 
 class StructureCheckWorkerMixin:
@@ -27,25 +27,33 @@ class StructureCheckWorkerMixin:
                 (self.opts.gemini_review_illustrations, "illustrations"),
             ) if enabled
         ]
-        content_checks = [key for key in checks if key != "illustrations"]
-        if self.opts.gemini_final_review and content_checks:
-            ordered, chapters, cancelled = self._run_content_review_passes(
-                transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design, checks, content_checks
-            )
-            entries[:] = ordered
-            if cancelled:
-                return
         if not self.opts.gemini_final_review:
             self.log.emit("Gemini 최종 검수가 설정에서 비활성화되어 있습니다.")
             return
-        if self.opts.gemini_review_illust_toc and (self.opts.gemini_review_toc or self.opts.gemini_review_headings):
+        toc_enabled = bool(self.opts.gemini_review_illust_toc and (self.opts.gemini_review_toc or self.opts.gemini_review_headings))
+        if toc_enabled:
             ordered, chapters = self._detect_toc_in_illustrations(transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design)
             entries[:] = ordered
             if self._cancelled:
                 return
             ordered, chapters = self._fix_misclassified_toc_pages(ordered, chapters, epub_path, backup_dir, design)
             entries[:] = ordered
+        printed_toc = [t[0] for t in _collect_printed_toc_titles(ordered)]
+        content_checks = [key for key in checks if key != "illustrations"]
+        if content_checks:
+            ordered, chapters, cancelled = self._run_content_review_passes(
+                transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design, checks, content_checks,
+                printed_toc=printed_toc,
+            )
+            entries[:] = ordered
+            if cancelled:
+                return
+        if toc_enabled:
+            ordered, chapters = self._fix_misclassified_toc_pages(ordered, chapters, epub_path, backup_dir, design)
+            entries[:] = ordered
             ordered, chapters = self._reconcile_toc_headings(transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design)
+            if not self._cancelled:
+                ordered, chapters = self._unify_dividers_and_scene_breaks(transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design)
             entries[:] = ordered
             if self._cancelled:
                 return
@@ -86,7 +94,7 @@ class StructureCheckWorkerMixin:
                 if entry.get("chapter_title"):
                     row["chapter_title"] = entry.get("chapter_title")
                 if entry.get("toc_entries") and len(toc_images) < 4 and page_no > 0:
-                    loaded = original_loader(page_no)
+                    loaded = load_entry_image(entry) or original_loader(page_no)
                     if loaded is not None:
                         toc_images.append((page_no, loaded))
             else:
@@ -99,6 +107,7 @@ class StructureCheckWorkerMixin:
                     if not paragraph.plain_text.strip():
                         continue
                     row["blocks"].append({
+                        "para_index": index,
                         "order": paragraph.reading_order if paragraph.reading_order >= 0 else index,
                         "type": "chapter_heading" if is_chapter_heading(paragraph) else paragraph.block_type,
                         "heading_level": paragraph.heading_level if paragraph.is_heading else 0,
@@ -138,7 +147,7 @@ class StructureCheckWorkerMixin:
             local_issues.append("중복 원본 이미지 지문이 남아 있습니다: " + str(duplicate_fingerprints[:12]))
         empty_chapters = [
             ch.title for ch in chapters
-            if ch.title and ch.title != "Table of Contents" and sum(1 for it in ch.items if it.get("type") in {"paragraph", "illustration", "toc_entry", "scene_break"}) == 0
+            if ch.title and not is_toc_title_text(ch.title) and sum(1 for it in ch.items if it.get("type") in {"paragraph", "illustration", "toc_entry", "scene_break"}) == 0
         ]
         if empty_chapters:
             local_issues.append(f"본문이 비어 있는 장 {len(empty_chapters)}개 검출 (목차 오분류 의심): " + ", ".join(empty_chapters[:8]))
@@ -162,17 +171,24 @@ class StructureCheckWorkerMixin:
                 contact_sheet=contact_sheet,
                 toc_images=toc_images,
                 cancelled_fn=lambda: self._cancelled,
-                log_cb=self.log.emit,
+                log_cb=self._log_and_track,
             )
             self._emit_token_usage(transcriber)
             issues = audit_res.get("issues", []) if isinstance(audit_res, dict) else list(audit_res or [])
             fixes = audit_res.get("fixes", {}) if isinstance(audit_res, dict) else {}
-            struct_applied = self._apply_structure_fixes(ordered, fixes)
+            page_fix_logs = {}
+            struct_applied = self._apply_structure_fixes(ordered, fixes, page_logs=page_fix_logs)
             if struct_applied > 0:
+                by_p_sc = {int(e.get("page_no", 0)): e for e in ordered if e.get("type") == "text"}
+                for p_sc, msgs_sc in sorted(page_fix_logs.items()):
+                    ent_sc = by_p_sc.get(p_sc)
+                    if ent_sc is not None:
+                        self.page_status.emit(p_sc, "성공", "\n".join(msgs_sc), self._paragraphs_to_editable_text(ent_sc.get("paragraphs", [])))
                 ordered = deduplicate_entries(sorted(ordered, key=lambda entry: int(entry.get("page_no", 0))))
                 entries[:] = ordered
                 save_ocr_backup(backup_dir, ordered)
                 _, chapters = export_light_novel(DIR_OUT, epub_path.stem, ordered, epub_path, self.opts.save_txt_folder, True, design)
+                self.chapters_updated.emit([c.title for c in chapters if c.title])
                 self.log.emit(f"최종 구조 검수 수정 반영 완료: {struct_applied}건 · 총 {len(chapters)}개 장으로 EPUB 재생성")
             if issues:
                 for issue in issues:
@@ -186,8 +202,10 @@ class StructureCheckWorkerMixin:
             self.log.emit(f"[로컬 검사] {issue}")
         self.log.emit("최종 검수 완료: 적용 가능한 본문 수정은 OCR 백업과 EPUB에 반영됨")
 
-    def _apply_structure_fixes(self, ordered, fixes: dict) -> int:
+    def _apply_structure_fixes(self, ordered, fixes: dict, page_logs: dict = None) -> int:
         struct_applied = 0
+        if page_logs is None:
+            page_logs = {}
         by_page_audit = {int(e.get("page_no", 0)): e for e in ordered}
         for dm in fixes.get("demote_headings", []) or []:
             if not isinstance(dm, dict):
@@ -200,13 +218,16 @@ class StructureCheckWorkerMixin:
                 paras = _ordered_paragraphs(ent.get("paragraphs", []))
                 for pr in paras:
                     if pr.is_heading and (not t_txt or _plain_key(pr.plain_text) == t_txt):
+                        old_tg = self._paragraphs_to_editable_text([pr])
                         pr.is_heading = to_sec
                         pr.heading_level = 2 if to_sec else 0
                         pr.block_type = "divider" if to_sec else "paragraph"
                         pr.is_toc_candidate = False
                         pr.is_bic_candidate = to_sec
+                        new_tg = self._paragraphs_to_editable_text([pr])
                         struct_applied += 1
-                        self.log.emit(f"[최종 구조 검수 자동 수정] p{p_no}: '{pr.plain_text.strip()[:30]}' → {'구분자' if to_sec else '일반 문단'} ({dm.get('reason', '')})")
+                        page_logs.setdefault(p_no, []).append(f"[최종 구조 검수] '{old_tg}' → '{new_tg}'로 변경했습니다.")
+                        self.log.emit(f"[최종 구조 검수 자동 수정] p{p_no}: '{old_tg}' → '{new_tg}' ({dm.get('reason', '')})")
                 ent["paragraphs"] = paras
         for rn in fixes.get("rename_chapters", []) or []:
             if not isinstance(rn, dict):
@@ -226,9 +247,125 @@ class StructureCheckWorkerMixin:
                 paras = _ordered_paragraphs(ent.get("paragraphs", []))
                 for pr in paras:
                     if pr.is_heading and (not old_t or _plain_key(pr.plain_text) == old_t):
+                        old_tg = self._paragraphs_to_editable_text([pr])
                         pr.spans = [TextSpan(new_t, pr.is_all_bold)]
+                        new_tg = self._paragraphs_to_editable_text([pr])
                         struct_applied += 1
-                        self.log.emit(f"[최종 구조 검수 제목 수정] p{p_no}: '{new_t}' ({rn.get('reason', '')})")
+                        page_logs.setdefault(p_no, []).append(f"[최종 구조 검수 제목 수정] '{old_tg}' → '{new_tg}'로 변경했습니다.")
+                        self.log.emit(f"[최종 구조 검수 제목 수정] p{p_no}: '{old_tg}' → '{new_tg}' ({rn.get('reason', '')})")
                         break
                 ent["paragraphs"] = paras
+        drop_pages = set()
+        dup_fp_pages = {p for pair in duplicate_fingerprints for p in pair} if "duplicate_fingerprints" in locals() else set()
+        for rm in fixes.get("remove_duplicate_pages", []) or []:
+            if not isinstance(rm, dict):
+                continue
+            p_no = int(rm.get("page_no", 0) or 0)
+            ent_rm = by_page_audit.get(p_no)
+            if p_no > 0 and ent_rm is not None:
+                is_empty_text = ent_rm.get("type") == "text" and not any(pr.plain_text.strip() for pr in ent_rm.get("paragraphs", []))
+                if is_empty_text or p_no in dup_fp_pages or "중복" in str(rm.get("reason", "")) or "重複" in str(rm.get("reason", "")):
+                    if not is_empty_text and ent_rm.get("type") == "text" and p_no not in dup_fp_pages:
+                        continue
+                    drop_pages.add(p_no)
+                    struct_applied += 1
+                    self.log.emit(f"[최종 구조 검수 중복 페이지 제거] p{p_no} ({rm.get('reason', '')})")
+        for ep in fixes.get("edit_paragraphs", []) or []:
+            if not isinstance(ep, dict):
+                continue
+            p_no = int(ep.get("page_no", 0) or 0)
+            p_idx = int(ep.get("para_index", -1))
+            act = str(ep.get("action", "") or "").strip().lower()
+            new_txt = str(ep.get("text", "") or "").strip()
+            bt = str(ep.get("block_type", "paragraph") or "paragraph").strip().lower()
+            ent = by_page_audit.get(p_no)
+            if not ent or ent.get("type") != "text":
+                continue
+            paras = _ordered_paragraphs(ent.get("paragraphs", []))
+            def _make_para(t_val, b_val):
+                is_h = b_val in ("chapter_heading", "section_heading", "divider")
+                hl = 1 if b_val == "chapter_heading" else (2 if b_val in ("section_heading", "divider") else 0)
+                return OCRParagraph(
+                    spans=[TextSpan(t_val, is_h)],
+                    is_scene_break=(b_val == "scene_break"),
+                    is_heading=is_h,
+                    heading_level=hl,
+                    block_type=b_val,
+                    is_toc_entry=(b_val == "toc_entry"),
+                    is_toc_candidate=(b_val == "chapter_heading"),
+                    is_bic_candidate=(b_val == "divider"),
+                )
+            if act == "delete" and 0 <= p_idx < len(paras):
+                paras.pop(p_idx)
+                struct_applied += 1
+                self.log.emit(f"[최종 구조 검수 줄 삭제] p{p_no}[{p_idx}] ({ep.get('reason', '')})")
+            elif act == "replace" and 0 <= p_idx < len(paras) and new_txt:
+                paras[p_idx] = _make_para(new_txt, bt)
+                struct_applied += 1
+                self.log.emit(f"[최종 구조 검수 줄 수정] p{p_no}[{p_idx}]: '{new_txt[:30]}' ({ep.get('reason', '')})")
+            elif act == "set_type" and 0 <= p_idx < len(paras):
+                cur_t = paras[p_idx].plain_text.strip() or new_txt
+                if cur_t:
+                    paras[p_idx] = _make_para(cur_t, bt)
+                    struct_applied += 1
+                    self.log.emit(f"[최종 구조 검수 속성 변경] p{p_no}[{p_idx}] → {bt} ({ep.get('reason', '')})")
+            elif act in ("insert_before", "insert_after") and new_txt:
+                ins_pos = max(0, min(len(paras), p_idx if act == "insert_before" else p_idx + 1))
+                paras.insert(ins_pos, _make_para(new_txt, bt))
+                struct_applied += 1
+                self.log.emit(f"[최종 구조 검수 줄 삽입] p{p_no}[{ins_pos}]: '{new_txt[:30]}' ({ep.get('reason', '')})")
+            for idx_u, p_u in enumerate(paras):
+                p_u.reading_order = idx_u
+            ent["paragraphs"] = paras
+
+        toc_fix = fixes.get("set_toc_title")
+        if isinstance(toc_fix, dict):
+            new_toc_t = str(toc_fix.get("new_title", "") or "").strip()
+            if new_toc_t:
+                for ent in ordered:
+                    if ent.get("type") != "text":
+                        continue
+                    paras = _ordered_paragraphs(ent.get("paragraphs", []))
+                    if is_printed_toc_page(paras):
+                        found_tt = False
+                        changed_tt = False
+                        for pr in paras[:4]:
+                            if pr.block_type == "toc_title" or is_toc_title_text(pr.plain_text):
+                                if pr.plain_text.strip() != new_toc_t:
+                                    pr.spans = [TextSpan(new_toc_t, True)]
+                                    pr.block_type = "toc_title"
+                                    changed_tt = True
+                                found_tt = True
+                                break
+                        if not found_tt:
+                            paras.insert(0, OCRParagraph(spans=[TextSpan(new_toc_t, True)], block_type="toc_title", reading_order=0))
+                            for idx_u, p_u in enumerate(paras):
+                                p_u.reading_order = idx_u
+                            changed_tt = True
+                        if changed_tt:
+                            ent["paragraphs"] = paras
+                            struct_applied += 1
+                            self.log.emit(f"[최종 구조 검수 목차 제목 수정] '{new_toc_t}' ({toc_fix.get('reason', '')})")
+                        break
+
+        for fi in fixes.get("fix_illustrations", []) or []:
+            if not isinstance(fi, dict):
+                continue
+            p_no = int(fi.get("page_no", 0) or 0)
+            act = str(fi.get("action", "") or "").strip().lower()
+            ch_t = str(fi.get("chapter_title", "") or "").strip()
+            ent = by_page_audit.get(p_no)
+            if not ent or ent.get("type") != "illustration":
+                continue
+            if act == "clear_chapter_title" and ent.get("chapter_title"):
+                ent.pop("chapter_title", None)
+                struct_applied += 1
+                self.log.emit(f"[최종 구조 검수 삽화 장 해제] p{p_no} ({fi.get('reason', '')})")
+            elif act == "remove":
+                drop_pages.add(p_no)
+                struct_applied += 1
+                self.log.emit(f"[최종 구조 검수 삽화 제거] p{p_no} ({fi.get('reason', '')})")
+
+        if drop_pages:
+            ordered[:] = [e for e in ordered if int(e.get("page_no", 0)) not in drop_pages]
         return struct_applied

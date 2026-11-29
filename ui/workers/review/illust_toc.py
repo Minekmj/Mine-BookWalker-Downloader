@@ -19,9 +19,9 @@ class IllustTocReviewMixin:
             page_no = int(entry.get("page_no", 0))
             if page_no <= 0 or (page_no == 1 and entry.get("is_cover", False)):
                 continue
-            img = original_loader(page_no)
+            img = load_entry_image(entry)
             if img is None:
-                img = load_entry_image(entry)
+                img = original_loader(page_no)
             if img is not None:
                 illust_pages.append((page_no, img))
                 illust_entries_by_page[page_no] = entry
@@ -42,7 +42,7 @@ class IllustTocReviewMixin:
             detected = transcriber.detect_toc_from_illustrations(
                 illust_pages,
                 cancelled_fn=lambda: self._cancelled,
-                log_cb=self.log.emit,
+                log_cb=self._log_and_track,
                 progress_cb=on_ill_toc_progress,
                 batch_size=ill_bs,
             )
@@ -123,7 +123,7 @@ class IllustTocReviewMixin:
                     chap_candidates,
                     existing_ch,
                     cancelled_fn=lambda: self._cancelled,
-                    log_cb=self.log.emit,
+                    log_cb=self._log_and_track,
                 )
                 self._emit_token_usage(transcriber)
             except InterruptedError:
@@ -144,5 +144,6 @@ class IllustTocReviewMixin:
             ordered = deduplicate_entries(sorted(ordered, key=lambda entry: int(entry.get("page_no", 0))))
             save_ocr_backup(backup_dir, ordered)
             _, chapters = export_light_novel(DIR_OUT, epub_path.stem, ordered, epub_path, self.opts.save_txt_folder, True, design)
+            self.chapters_updated.emit([c.title for c in chapters if c.title])
             self.log.emit(f"삽화 목차 반영 완료: {converted}건 적용 · 총 {len(chapters)}개 장으로 EPUB 재생성")
         return ordered, chapters

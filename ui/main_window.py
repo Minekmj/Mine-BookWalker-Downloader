@@ -42,6 +42,8 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         if hasattr(self.tab_convert, "shutdown_preview_workers"):
             self.tab_convert.shutdown_preview_workers()
+        if hasattr(self.tab_convert, "shutdown_live_progress"):
+            self.tab_convert.shutdown_live_progress()
         cleanup_session_tmp()
         self._save_settings()
         super().closeEvent(event)

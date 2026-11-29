@@ -114,7 +114,7 @@ def _collect_printed_toc_titles(entries: List[Dict]) -> List[Tuple[str, str, str
 def _match_printed_toc(text: str, para: OCRParagraph, para_idx: int, toc_titles: List[Tuple[str, str, str]]) -> Optional[str]:
     if not toc_titles or para.is_scene_break or para.is_toc_entry:
         return None
-    if len(text) > 70 or text.startswith(("「", "『", "【", "（", "(")) or text.endswith(("。", "、", "」", "』")):
+    if len(text) > 70 or text.startswith(("「", "『", "【", "（", "(")) or text.endswith(("、", "」", "』")):
         return None
     para_key = _plain_key(text)
     if len(para_key) < 2:
@@ -173,6 +173,11 @@ def _merge_roman_headings(paragraphs: List[OCRParagraph]) -> List[OCRParagraph]:
 
 def organize_entries_to_chapters(entries: List[Dict], scene_break_style: str = "stars") -> List[EpubChapter]:
     deduped = deduplicate_entries(entries)
+    has_explicit_tags = any(
+        p.is_toc_candidate or p.is_bic_candidate or p.block_type in {"chapter_heading", "divider"}
+        for e in deduped if e.get("type") == "text"
+        for p in (e.get("paragraphs", []) or [])
+    )
     printed_toc_titles = _collect_printed_toc_titles(deduped)
     chapters = []
     current = EpubChapter("")
@@ -227,7 +232,17 @@ def organize_entries_to_chapters(entries: List[Dict], scene_break_style: str = "
                 is_toc = True
         if is_toc and not current_is_toc:
             flush()
-            toc_title = "Table of Contents"
+            toc_title = next(
+                (
+                    _clean_ruby(p.plain_text).strip()
+                    for p in paragraphs[:4]
+                    if _clean_ruby(p.plain_text).strip() and (p.block_type == "toc_title" or is_toc_title_text(_clean_ruby(p.plain_text)))
+                ),
+                "",
+            )
+            if not toc_title:
+                has_ja = any(re.search(r"[぀-ヿ一-鿿]", _clean_ruby(p.plain_text)) for p in paragraphs)
+                toc_title = "目次" if has_ja else "Table of Contents"
             current = EpubChapter(toc_title)
             current_is_toc = True
             current.items.append({"type": "heading", "text": toc_title, "level": 1, "page_no": page_no})
@@ -252,11 +267,11 @@ def organize_entries_to_chapters(entries: List[Dict], scene_break_style: str = "
                 current.items.append({"type": "scene_break", "text": _scene_text(text, scene_break_style), "page_no": page_no})
             elif paragraph.is_toc_entry or paragraph.block_type == "toc_entry":
                 current.items.append({"type": "toc_entry", "spans": _copy_spans(paragraph), "page_no": page_no})
-            elif paragraph.block_type == "divider":
+            elif paragraph.is_bic_candidate or paragraph.block_type == "divider":
                 current.items.append({"type": "divider", "text": text, "level": 2, "page_no": page_no})
             else:
-                toc_matched_title = _match_printed_toc(text, paragraph, para_idx, printed_toc_titles)
-                if toc_matched_title or is_chapter_heading(paragraph):
+                toc_matched_title = None if has_explicit_tags else _match_printed_toc(text, paragraph, para_idx, printed_toc_titles)
+                if toc_matched_title or is_chapter_heading(paragraph, strict_tags=has_explicit_tags):
                     title = toc_matched_title or text
                     t_key = _plain_key(title)
                     cur_key = _plain_key(current.title)
@@ -285,7 +300,7 @@ def organize_entries_to_chapters(entries: List[Dict], scene_break_style: str = "
                     last_chapter_page = page_no
                     if t_key:
                         recent_chapter_pages[t_key] = page_no
-                elif is_section_heading(paragraph):
+                elif is_section_heading(paragraph, strict_tags=has_explicit_tags):
                     item_type = "divider" if len(text) <= 12 else "subheading"
                     current.items.append({"type": item_type, "text": text, "level": max(2, min(3, paragraph.heading_level or 2)), "page_no": page_no})
                 else:

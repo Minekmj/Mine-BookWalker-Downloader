@@ -7,8 +7,8 @@ from core.ocr import TextSpan
 _BOLD_TAG_RE = re.compile(r"(<b>.*?</b>)", re.IGNORECASE | re.DOTALL)
 _MD_BOLD_RE = re.compile(r"(\*\*.*?\*\*)")
 _BOLD_TAG_TOKEN_RE = re.compile(r"(</?b>)", re.IGNORECASE)
-_TAG_BLOCK_RE = re.compile(r"<(title|bic|ft)\b[^>]*>(.*?)</\1>", re.IGNORECASE | re.DOTALL)
-_STRAY_STRUCT_RE = re.compile(r"</?(?:title|bic|ft|font|span)\b[^>]*>", re.IGNORECASE)
+_TAG_BLOCK_RE = re.compile(r"<(title|bic|ft|toc_title|toc_entry)\b[^>]*>(.*?)</\1>", re.IGNORECASE | re.DOTALL)
+_STRAY_STRUCT_RE = re.compile(r"</?(?:title|bic|ft|toc_title|toc_entry|font|span)\b[^>]*>", re.IGNORECASE)
 _RUBY_BLOCK_RE = re.compile(r"<ruby\b[^>]*>(.*?)</ruby>", re.IGNORECASE | re.DOTALL)
 _RT_RP_RE = re.compile(r"<(?:rt|rp)\b[^>]*>.*?</(?:rt|rp)>", re.IGNORECASE | re.DOTALL)
 _STRAY_RUBY_TAG_RE = re.compile(r"</?(?:ruby|rt|rp|font|span)\b[^>]*>", re.IGNORECASE)
@@ -137,7 +137,7 @@ def extract_tagged_segments(raw_text: str) -> List[Tuple[str, str]]:
     if not raw_text:
         return []
     low = raw_text.lower()
-    if "<title" not in low and "<bic" not in low and "<ft" not in low:
+    if "<title" not in low and "<bic" not in low and "<ft" not in low and "<toc_title" not in low and "<toc_entry" not in low:
         return [(line, "") for line in split_merged_paragraph_lines(raw_text)]
     segments: List[Tuple[str, str]] = []
     pos = 0
@@ -151,7 +151,7 @@ def extract_tagged_segments(raw_text: str) -> List[Tuple[str, str]]:
             for line in split_merged_paragraph_lines(clean_before):
                 segments.append((line, ""))
         raw_tag = match.group(1).lower()
-        seg_tag = "bic" if raw_tag == "bic" else "title"
+        seg_tag = raw_tag if raw_tag in ("bic", "toc_title", "toc_entry") else "title"
         inner = strip_structure_tags(match.group(2)).strip()
         if inner:
             if in_bold and "<b" not in inner.lower():
@@ -194,6 +194,11 @@ def _is_json_parse_error(exc: Exception) -> bool:
             "jsondecodeerror",
         )
     )
+
+
+def _is_empty_response_error(exc: Exception) -> bool:
+    s = str(exc).lower()
+    return "empty" in s or "비어" in s
 
 
 def _is_transient_gemini_error(exc: Exception) -> bool:

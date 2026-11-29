@@ -537,3 +537,48 @@ QLabel#illustrationCaption {
   background: transparent;
   border: none;
 }
+
+
+QFrame#pageCard {
+  background-color: #21232c;
+  border: 1px solid #2e313d;
+  border-radius: 8px;
+}
+
+QFrame#pageCardSep {
+  background-color: #2e313d;
+  border: none;
+  max-height: 1px;
+}
+
+QPushButton#filterPill {
+  background-color: #2a2d38;
+  color: #c4c7d4;
+  border: 1px solid #353947;
+  border-radius: 13px;
+  padding: 3px 11px;
+  min-height: 20px;
+  font-size: 11px;
+}
+
+QPushButton#filterPill:hover:enabled {
+  background-color: #343846;
+  color: #e4e6eb;
+}
+
+QPushButton#filterPill:checked {
+  background-color: #a89ef0;
+  border-color: #a89ef0;
+  color: #181920;
+  font-weight: 700;
+}
+
+QLabel#modBadge {
+  background-color: #363059;
+  color: #d8d2ff;
+  border: 1px solid #594f94;
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 10px;
+  font-weight: 700;
+}

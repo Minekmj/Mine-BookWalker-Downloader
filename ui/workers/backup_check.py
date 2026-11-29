@@ -9,7 +9,7 @@ from core.export.exporters import load_ocr_backup
 from core.vision.image_utils import image_fingerprint, is_blank_image, list_images_in_folder, load_image_rgb
 from core.vision.novel_detector import SplitPart
 from core.vision.page_pipeline import compute_base_parts, split_illustration_side_crop
-from ui.workers.entries import build_source_config, build_source_key
+from ui.workers.entries import build_source_config, build_source_key, filter_page_override_maps
 
 
 _SETTING_LABELS = {
@@ -33,7 +33,6 @@ _SETTING_LABELS = {
     "small_illust_enabled": "작은 삽화 감지",
     "trim_before_illust_detect": "삽화 판정 전 여백 제거",
     "illust_sensitivity": "본문·삽화 판정 민감도",
-    "gemini_model": "Gemini OCR 모델",
     "ocr_language": "OCR 언어",
     "ocr_orientation": "OCR 방향",
     "classification_overrides": "페이지별 본문·삽화 판정",
@@ -265,13 +264,18 @@ class BackupCheckWorker(QThread):
                     page_reasons["백업에 저장되지 않은 새 페이지"] += 1
                     continue
                 mismatched_pages.append(page_no)
-                old_config = old.get("source_config") or {}
-                snapshot_complete = isinstance(old_config, dict) and all(key in old_config for key in current_config)
-                differences = self._config_differences(old_config, current_config)
+                side_origin = getattr(part, "side_crop_origin_key", "")
+                page_current_config = build_source_config(self.settings, source_name=source_name, override_key=override_key, side_crop_origin_key=side_origin)
+                raw_old_cfg = dict(old.get("source_config") or {})
+                old_config = dict(raw_old_cfg)
+                if raw_old_cfg:
+                    old_config.update(filter_page_override_maps(raw_old_cfg, source_name=source_name, override_key=override_key, side_crop_origin_key=side_origin))
+                snapshot_complete = isinstance(old_config, dict) and all(key in old_config for key in page_current_config)
+                differences = self._config_differences(old_config, page_current_config)
                 for key in differences:
                     changed_setting_counts[_SETTING_LABELS.get(key, key)] += 1
                     old_value = json.dumps(old_config.get(key), ensure_ascii=False, sort_keys=True, default=str)
-                    current_value = json.dumps(current_config.get(key), ensure_ascii=False, sort_keys=True, default=str)
+                    current_value = json.dumps(page_current_config.get(key), ensure_ascii=False, sort_keys=True, default=str)
                     changed_setting_pairs.setdefault(key, Counter())[(old_value, current_value)] += 1
                 metadata_reason = None
                 if str(old.get("source_name", "")) != source_name:

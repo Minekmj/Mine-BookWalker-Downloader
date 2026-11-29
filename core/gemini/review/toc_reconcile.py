@@ -1,4 +1,5 @@
 import io
+from core.gemini.prompts import TOC_RECONCILE_PROMPT
 import json
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -53,20 +54,7 @@ class TocReconcileMixin:
             },
             "required": ["promotions", "demotions"],
         }
-        prompt = (
-            "あなたは電子書籍の目次（<title>）・区分者（<bic>）判定および相互修正エンジンです。\n"
-            "OCR工程で <title> タグが付いた章タイトル候補（tag_type='title'）、<bic> タグが付いた区分者・小見出し候補（tag_type='bic'）、およびその他の見出し候補（candidates）について、直前の本文（prev_context）と直後の本文（next_context）、さらに印刷目次（printed_tocおよび添付目次画像）や既存の章構成（current_chapters）を照合してください。\n"
-            "規則：\n"
-            "1. 絶対に他言語（韓国語・英語など）へ翻訳しないでください。chapter_titleは必ず原本どおりの日本語で返してください。\n"
-            "2. <title> と <bic> は同じ検収工程で同時に判定し、OCRの初期タグ付けミスは積極的に相互修正してください：\n"
-            "   - 独立した章タイトル・大見出し（印刷目次にある見出し、第1章・プロローグ・エピローグ・あとがき・外伝等）は tag_type='bic' であっても heading_level=1（<title>）として promotions に追加してください。\n"
-            "   - 本文内の節番号・場面区切り記号・小見出し（例：1, 2, 3, (1/23), 一, 二 等）は tag_type='title' や is_chapter_now=true であっても heading_level=2（<bic>）として promotions に追加してください。単なる数字の「1」「2」「3」等を heading_level=1 にしないでください。\n"
-            "   - 印刷目次と一致するにもかかわらず current_chapters から漏れている章（装飾画像のためローマ数字 I, II, VIII, X 等が抜けて「◆ タイトル」等になっている場合を含む）は必ず heading_level=1 で promotions に追加し、chapter_title には印刷目次の正式表記を使用してください。\n"
-            "3. 重要：特典SS・番外編・外伝・プロローグ・エピローグ・あとがき・◆記号付き見出しなど、印刷目次に載っていなくても本文の構成上独立した章タイトルであるものは絶対に demotions に入れないでください。\n"
-            "4. demotions には、prev_context や next_context の文・会話の途中に埋め込まれているだけの通常の本文が誤って <title>/<bic> 候補や見出しになっている場合のみを入れてください。\n"
-            "5. すでに is_chapter_now=true かつ heading_level=1 が妥当で表記も正しい章、またはすでに is_section_now=true かつ heading_level=2 が妥当な区分者は promotions に重複して入れる必要はありません。\n"
-            "6. reasonは必ず韓国語（한국어）で記述してください。\n"
-        ) + self._extra_prompt("prompt_extra_toc_reconcile") + "DATA: "
+        prompt = TOC_RECONCILE_PROMPT + self._extra_prompt("prompt_extra_toc_reconcile") + "DATA: "
         chunks = [candidates[i:i + 50] for i in range(0, len(candidates), 50)]
         has_hangul_source = any(_HANGUL_RE.search(t) for t in printed_toc) or any(_HANGUL_RE.search(str(c.get("text", ""))) for c in candidates)
         all_promotions: List[Dict] = []
@@ -96,6 +84,7 @@ class TocReconcileMixin:
                     log_cb=log_cb,
                     label=label,
                     fast_fail_on_json_error=len(sub_chunk) > 1,
+                    fast_fail_on_empty_streak=2 if len(sub_chunk) > 1 else 0,
                 )
                 return data if isinstance(data, dict) else {"promotions": [], "demotions": []}
             except InterruptedError:
@@ -156,3 +145,66 @@ class TocReconcileMixin:
                         "reason": str(item.get("reason", "")).strip(),
                     })
         return {"promotions": all_promotions, "demotions": all_demotions}
+
+
+    def unify_dividers_and_scene_breaks(
+        self,
+        items: List[Dict],
+        sample_images: Optional[List[Tuple[int, str, Image.Image]]] = None,
+        cancelled_fn: Optional[Callable[[], bool]] = None,
+        log_cb: Optional[Callable[[str], None]] = None,
+    ) -> Dict:
+        if len(items) < 2:
+            return {"select": []}
+        from google.genai import types
+        schema = {
+            "type": "OBJECT",
+            "properties": {
+                "select": {
+                    "type": "ARRAY",
+                    "items": {
+                        "type": "OBJECT",
+                        "properties": {
+                            "select": {"type": "STRING"},
+                            "target": {"type": "ARRAY", "items": {"type": "STRING"}},
+                            "reason": {"type": "STRING"},
+                        },
+                        "required": ["select", "target", "reason"],
+                    },
+                }
+            },
+            "required": ["select"],
+        }
+        lines = [
+            f"<{it['id']}> [{it['kind']}] p{it['page_no']}: {it['text']}"
+            for it in items
+        ]
+        prompt = (
+            "あなたは電子書籍の場面転換記号（scene_break）および区分者（bic）の表記統一担当者です。\n"
+            "以下は書籍全体から抽出された <id1>, <id2>, ... 付きの場面転換記号・区分者の一覧です。\n"
+            "同じ役割・同じ系列の記号なのにOCRの揺れで表記がバラバラになっているもの（例：◆◆◆、◆、◇◆◇ が混在、または ＊、＊　＊　＊、*** が混在、あるいは同じ装飾記号の崩れなど）があれば、統一後の正しい表記を \"select\" に、統一対象となるID配列（例：[\"id1\", \"id2\", \"id3\"]）を \"target\" に入れて返してください。\n"
+            "規則：\n"
+            "1. 1, 2, 3 や 一, 二, 三 のような連番や、互いに明確に異なる意味・役割の区分者まで無理に同じ記号に統一しないでください。\n"
+            "2. 統一が不要なIDや、すでに表記が揃っているグループはselect配列に含めないでください。\n"
+            "3. selectには原本の日本語・記号のみを入れ、reasonは簡潔な韓国語（한국어）で記述してください。\n"
+            "DATA:\n" + "\n".join(lines)
+        )
+        config = self._make_config(types, 0.0, 8192, schema, "HIGH")
+        contents = [prompt]
+        for p_no, sample_txt, image in (sample_images or [])[:5]:
+            thumb = image.convert("RGB")
+            thumb.thumbnail((1100, 1400), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            thumb.save(buf, format="JPEG", quality=82, optimize=True)
+            contents.append(f"SAMPLE PAGE {p_no} (contains: {sample_txt})")
+            contents.append(types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg"))
+        data = self._generate_json_with_retry(
+            contents=contents,
+            config=config,
+            cancelled_fn=cancelled_fn,
+            log_cb=log_cb,
+            label="구분자·전환기호 규격 통일",
+        )
+        if not isinstance(data, dict):
+            return {"select": []}
+        return {"select": list(data.get("select", []) or [])}

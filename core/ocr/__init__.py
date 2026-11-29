@@ -1,3 +1,4 @@
+from core.ocr.local_fix import apply_local_pre_corrections, merge_consecutive_special_paragraphs, normalize_scene_breaks_in_entries
 from core.ocr.models import OCRParagraph, TextSpan
 from core.ocr.rules import (
     AMBIGUOUS_SINGLE_SYMBOL,
@@ -20,6 +21,9 @@ __all__ = [
     "OCRParagraph",
     "SCENE_BREAK_PATTERN",
     "TextSpan",
+    "apply_local_pre_corrections",
+    "merge_consecutive_special_paragraphs",
+    "normalize_scene_breaks_in_entries",
     "clean_japanese_ocr_artifacts",
     "is_heading_like_text",
     "is_scene_break_text",

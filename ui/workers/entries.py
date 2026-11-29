@@ -13,7 +13,7 @@ _SOURCE_CONFIG_KEYS = (
     "split_enabled", "split_skip_first", "split_only_wide", "split_large_images", "read_direction",
     "remove_text_header", "header_cut_mode", "header_top_pct", "footer_bottom_pct", "crop_illustrations",
     "trim_enabled", "trim_top", "trim_bottom", "trim_left", "trim_right", "trim_padding", "trim_extra_px", "white_threshold",
-    "small_illust_enabled", "trim_before_illust_detect", "illust_sensitivity", "gemini_model", "ocr_language", "ocr_orientation",
+    "small_illust_enabled", "trim_before_illust_detect", "illust_sensitivity", "ocr_language", "ocr_orientation",
 )
 _SOURCE_MAP_KEYS = ("classification_overrides", "illust_trim_overrides", "illust_side_crops", "illust_no_merge", "no_auto_separate")
 
@@ -22,9 +22,32 @@ def _setting(settings, key, default=None):
     return settings.get(key, default) if isinstance(settings, dict) else getattr(settings, key, default)
 
 
-def build_source_config(settings) -> dict:
+def filter_page_override_maps(raw_maps: dict, source_name: str = "", override_key: str = "", side_crop_origin_key: str = "") -> dict:
+    out = {}
+    src_prefix = f"{source_name}::" if source_name else ""
+    valid_keys = {k for k in (override_key, side_crop_origin_key) if k}
+    for key in ("classification_overrides", "illust_trim_overrides", "illust_side_crops"):
+        m = dict((raw_maps.get(key) or {}) if isinstance(raw_maps, dict) else {})
+        if valid_keys or src_prefix:
+            out[key] = {
+                k: v for k, v in m.items()
+                if (k in valid_keys) or (src_prefix and str(k).startswith(src_prefix))
+            }
+        else:
+            out[key] = {}
+    for key in ("illust_no_merge", "no_auto_separate"):
+        m = dict((raw_maps.get(key) or {}) if isinstance(raw_maps, dict) else {})
+        out[key] = {source_name: m[source_name]} if (source_name and source_name in m) else {}
+    return out
+
+
+def build_source_config(settings, source_name: str = "", override_key: str = "", side_crop_origin_key: str = "") -> dict:
     config = {key: _setting(settings, key) for key in _SOURCE_CONFIG_KEYS}
-    config.update({key: dict(_setting(settings, key, {}) or {}) for key in _SOURCE_MAP_KEYS})
+    raw_maps = {key: dict(_setting(settings, key, {}) or {}) for key in _SOURCE_MAP_KEYS}
+    if source_name or override_key or side_crop_origin_key:
+        config.update(filter_page_override_maps(raw_maps, source_name=source_name, override_key=override_key, side_crop_origin_key=side_crop_origin_key))
+    else:
+        config.update(raw_maps)
     return config
 
 
@@ -33,7 +56,7 @@ def build_source_key(settings, source_name, part_index, part, trim_override=None
     effective_trim = default_trim if trim_override is None else bool(trim_override)
     fp = fingerprint or part.fingerprint or image_fingerprint(part.image)
     payload = (
-        9, source_name, part_index, fp, bool(part.is_illustration), bool(part.header_cut_applied),
+        10, source_name, part_index, fp, bool(part.is_illustration), bool(part.header_cut_applied),
         bool(getattr(part, "is_mini_illust", False)), bool(_setting(settings, "remove_text_header", True)),
         str(_setting(settings, "header_cut_mode", "auto")), float(_setting(settings, "header_top_pct", 6.0)),
         effective_trim, bool(_setting(settings, "trim_top", True)), bool(_setting(settings, "trim_bottom", True)),
@@ -41,7 +64,7 @@ def build_source_key(settings, source_name, part_index, part, trim_override=None
         int(_setting(settings, "trim_padding", 1)), int(_setting(settings, "white_threshold", 240)),
         bool(_setting(settings, "small_illust_enabled", True)), bool(_setting(settings, "trim_before_illust_detect", True)),
         bool(_setting(settings, "crop_illustrations", False)), str(_setting(settings, "illust_sensitivity", "normal")),
-        str(_setting(settings, "gemini_model", "gemini-3.1-flash-lite")), str(_setting(settings, "ocr_language", "ja")),
+        str(_setting(settings, "ocr_language", "ja")),
         str(_setting(settings, "ocr_orientation", "vertical")),
         (round(float(side_crop[0]), 1), round(float(side_crop[1]), 1)) if side_crop and len(side_crop) == 2 else (0.0, 0.0),
     )
@@ -52,8 +75,8 @@ class EntryMixin():
     def _source_key(self, source_name, part_index, part, trim_override=None, fingerprint=None, side_crop=None) -> str:
         return build_source_key(self.opts, source_name, part_index, part, trim_override, fingerprint, side_crop)
 
-    def _source_config(self) -> dict:
-        return build_source_config(self.opts)
+    def _source_config(self, source_name: str = "", override_key: str = "", side_crop_origin_key: str = "") -> dict:
+        return build_source_config(self.opts, source_name=source_name, override_key=override_key, side_crop_origin_key=side_crop_origin_key)
 
     @staticmethod
     def _paragraphs_to_editable_text(paragraphs: List[OCRParagraph]) -> str:
@@ -61,7 +84,11 @@ class EntryMixin():
         for paragraph in paragraphs:
             line = "".join(f"<b>{span.text}</b>" if span.is_bold else span.text for span in paragraph.spans)
             if not paragraph.is_scene_break and line.strip():
-                if paragraph.is_toc_candidate:
+                if paragraph.block_type == "toc_title":
+                    line = f"<toc_title>{line}</toc_title>"
+                elif paragraph.is_toc_entry or paragraph.block_type == "toc_entry":
+                    line = f"<toc_entry>{line}</toc_entry>"
+                elif paragraph.is_toc_candidate:
                     line = f"<title>{line}</title>"
                 elif paragraph.is_bic_candidate:
                     line = f"<bic>{line}</bic>"
@@ -75,12 +102,25 @@ class EntryMixin():
             clean_text = strip_structure_tags(text)
             if not clean_text.strip():
                 continue
-            is_scene = is_scene_break_text(clean_text)
+            is_scene = is_scene_break_text(clean_text) and seg_tag not in ("title", "bic")
+            bt = "paragraph"
+            if seg_tag == "toc_title" and not is_scene:
+                bt = "toc_title"
+            elif seg_tag == "toc_entry" and not is_scene:
+                bt = "toc_entry"
+            elif seg_tag == "title" and not is_scene:
+                bt = "chapter_heading"
+            elif seg_tag == "bic" and not is_scene:
+                bt = "divider"
             paragraphs.append(
                 OCRParagraph(
                     spans=parse_inline_bold_spans(clean_text, False),
                     is_scene_break=is_scene,
+                    is_heading=(seg_tag in ("title", "bic")) and not is_scene,
+                    heading_level=1 if seg_tag == "title" and not is_scene else (2 if seg_tag == "bic" and not is_scene else 0),
+                    block_type=bt,
                     reading_order=index,
+                    is_toc_entry=(seg_tag == "toc_entry") and not is_scene,
                     is_toc_candidate=(seg_tag == "title") and not is_scene,
                     is_bic_candidate=(seg_tag == "bic") and not is_scene,
                 )
@@ -108,7 +148,7 @@ class EntryMixin():
             "page_fingerprint": fp,
             "paragraphs": paragraphs,
             "ocr_error": ocr_error,
-            "source_config": self._source_config(),
+            "source_config": self._source_config(source_name=source_name, override_key=f"{source_name}::{part_index}::{fp}", side_crop_origin_key=getattr(part, "side_crop_origin_key", "")),
         }
 
     def _make_illustration_entry(
@@ -151,7 +191,7 @@ class EntryMixin():
                 "image_size": img_size,
                 "reason": reason or part.analysis_reason,
                 "is_cover": page_no == 1,
-                "source_config": self._source_config(),
+                "source_config": self._source_config(source_name=source_name, override_key=f"{source_name}::{part_index}::{fp}", side_crop_origin_key=getattr(part, "side_crop_origin_key", "")),
             }
         return {
             "type": "illustration",
@@ -164,5 +204,5 @@ class EntryMixin():
             "image_size": img_size,
             "reason": reason or part.analysis_reason,
             "is_cover": page_no == 1,
-            "source_config": self._source_config(),
+            "source_config": self._source_config(source_name=source_name, override_key=f"{source_name}::{part_index}::{fp}", side_crop_origin_key=getattr(part, "side_crop_origin_key", "")),
         }

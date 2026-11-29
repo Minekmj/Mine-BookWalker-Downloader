@@ -335,8 +335,6 @@ class PreviewRenderWorker(QThread):
         if self._cancelled:
             return
 
-        # Strip in-memory PIL images from resolved_parts if they already have image_path,
-        # or keep them lightweight (note: merged/side-cropped parts may only have in-memory image).
         self.rendered.emit(
             self._request_id,
             {

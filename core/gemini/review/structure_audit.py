@@ -1,4 +1,5 @@
 import io
+from core.gemini.prompts import STRUCTURE_AUDIT_PROMPT
 import json
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -23,16 +24,7 @@ class StructureAuditMixin:
             "saved_epub": epub_structure,
         }
         prompt = (
-            "完成した電子書籍の構造を検査し、修正可能な構造エラーがあればfixesに修正指示を出力する構造監査エンジンです。\n"
-            "検査項目は6点です。(1) source_pagesのページ番号とillustration_orderが原本順になっているか、(2) ページ・本文・目次・章見出し・小見出しに明らかな重複や順序逆転がないか、(3) 印刷目次の項目がchaptersの実際のタイトルと一致し、保存されたEPUBのnavigationに対応リンクが存在するか、(4) saved_epubのspineとnavigationの順序がchaptersの順序と一致しているか、(5) 印刷目次ページが誤って複数の空章（本文段落なしの連続見出し）に分割されていないか、(6) 挿絵由来の章タイトルが原本ページ順どおりに配置され前後本文の文脈と自然につながっているか確認してください。\n"
-            "修正指示ルール（fixes）：\n"
-            "- 印刷目次に存在しない単なる数字だけの見出し（例：「2」「3」「4」「11」「12」等）や誤って大見出しになっている段落が独立した章としてnavigationに登録されている場合は、demote_headingsにpage_no・text・to_section（節見出しに落とすならtrue、通常段落に戻すならfalse）・reasonを入れてください。\n"
-            "- 印刷目次と表記が異なる章タイトルや重複章タイトルがある場合は、rename_chaptersにpage_no・old_title・new_title・reasonを入れてください。\n"
-            "重要例外ルール：\n"
-            "- chaptersの中でin_navigation=falseの項目（titleが空の表紙・カラー口絵・前付けチャプター等）はspineに存在してもnavigationには登録されないのが正常なEPUB仕様です。\n"
-            "- 親章のnavigation内にサブセクション（h2/h3）がネストされるのは正常なEPUB3仕様です。\n"
-            "- 短い繰り返しフレーズ、区切り線、同じ登場人物名、意図的な繰り返し見出しや装飾挿絵は重複エラーではありません。テキストページの重複は同一のpage_fingerprintまたは80文字以上のocr_hashが一致する場合のみ報告してください。\n"
-            "根拠が明確な問題およびreasonは必ず韓国語（한국어）で記述してください（issuesは最大8件）。"
+            STRUCTURE_AUDIT_PROMPT
             + self._extra_prompt("prompt_extra_structure_audit")
             + "DATA: "
             + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
@@ -70,13 +62,66 @@ class StructureAuditMixin:
                                 "required": ["page_no", "old_title", "new_title", "reason"],
                             },
                         },
+                        "edit_paragraphs": {
+                            "type": "ARRAY",
+                            "items": {
+                                "type": "OBJECT",
+                                "properties": {
+                                    "page_no": {"type": "INTEGER"},
+                                    "para_index": {"type": "INTEGER"},
+                                    "action": {"type": "STRING"},
+                                    "text": {"type": "STRING"},
+                                    "block_type": {"type": "STRING"},
+                                    "reason": {"type": "STRING"},
+                                },
+                                "required": ["page_no", "para_index", "action", "text", "block_type", "reason"],
+                            },
+                        },
+                        "set_toc_title": {
+                            "type": "OBJECT",
+                            "properties": {
+                                "new_title": {"type": "STRING"},
+                                "reason": {"type": "STRING"},
+                            },
+                            "required": ["new_title", "reason"],
+                        },
+                        "fix_illustrations": {
+                            "type": "ARRAY",
+                            "items": {
+                                "type": "OBJECT",
+                                "properties": {
+                                    "page_no": {"type": "INTEGER"},
+                                    "action": {"type": "STRING"},
+                                    "chapter_title": {"type": "STRING"},
+                                    "reason": {"type": "STRING"},
+                                },
+                                "required": ["page_no", "action", "chapter_title", "reason"],
+                            },
+                        },
+                        "remove_duplicate_pages": {
+                            "type": "ARRAY",
+                            "items": {
+                                "type": "OBJECT",
+                                "properties": {
+                                    "page_no": {"type": "INTEGER"},
+                                    "reason": {"type": "STRING"},
+                                },
+                                "required": ["page_no", "reason"],
+                            },
+                        },
                     },
-                    "required": ["demote_headings", "rename_chapters"],
+                    "required": [
+                        "demote_headings",
+                        "rename_chapters",
+                        "edit_paragraphs",
+                        "fix_illustrations",
+                        "remove_duplicate_pages",
+                    ],
                 },
             },
             "required": ["issues", "fixes"],
         }
-        config = self._make_config(types, 0.0, 8192, schema, "HIGH")
+        config = self._make_config(types, 0.0, 16384, schema, "HIGH")
         contents = [prompt]
         for page_no, image in toc_images or []:
             buffer = io.BytesIO()
@@ -95,8 +140,16 @@ class StructureAuditMixin:
             log_cb=log_cb,
             label="최종 구조 검수",
         )
+        empty_fixes = {
+            "demote_headings": [],
+            "rename_chapters": [],
+            "edit_paragraphs": [],
+            "set_toc_title": None,
+            "fix_illustrations": [],
+            "remove_duplicate_pages": [],
+        }
         if not isinstance(data, dict):
-            return {"issues": [], "fixes": {"demote_headings": [], "rename_chapters": []}}
+            return {"issues": [], "fixes": empty_fixes}
         issues = [str(issue).strip() for issue in (data.get("issues", []) or []) if str(issue).strip()][:8]
         fixes = data.get("fixes", {}) if isinstance(data.get("fixes"), dict) else {}
         return {
@@ -104,5 +157,9 @@ class StructureAuditMixin:
             "fixes": {
                 "demote_headings": list(fixes.get("demote_headings", []) or []),
                 "rename_chapters": list(fixes.get("rename_chapters", []) or []),
+                "edit_paragraphs": list(fixes.get("edit_paragraphs", []) or []),
+                "set_toc_title": fixes.get("set_toc_title") if isinstance(fixes.get("set_toc_title"), dict) else None,
+                "fix_illustrations": list(fixes.get("fix_illustrations", []) or []),
+                "remove_duplicate_pages": list(fixes.get("remove_duplicate_pages", []) or []),
             },
         }

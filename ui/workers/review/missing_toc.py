@@ -3,7 +3,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from core.config.paths import DIR_OUT
 from core.export.epub import deduplicate_entries
 from core.export.epub.chapters import _collect_printed_toc_titles, _ordered_paragraphs
-from core.export.epub.headings import is_printed_toc_page
+from core.export.epub.headings import is_printed_toc_page, is_toc_title_text
 from core.export.epub.text_utils import _clean_ruby, _plain_key
 from core.export.exporters import export_light_novel, save_ocr_backup
 from core.gemini import parse_inline_bold_spans
@@ -27,7 +27,7 @@ class MissingTocWorkerMixin:
         if prev_was_non_text:
             return True
         total_chars = sum(len(_clean_ruby(pr.plain_text).strip()) for pr in paras)
-        if len(paras) <= 6 or total_chars <= 320:
+        if len(paras) <= 8 or total_chars <= 420:
             return True
         for pr in paras[:3]:
             t = _clean_ruby(pr.plain_text).strip()
@@ -49,7 +49,7 @@ class MissingTocWorkerMixin:
             remaining_titles.remove(title)
 
         ent = by_page.get(p_no)
-        if ent is not None and ent.get("type") == "illustration":
+        if ent is not None and ent.get("type") == "illustration" and not (need_reocr and len(raw_paras) >= 2):
             ent["chapter_title"] = title
             self.log.emit(f"[누락 목차 이미지 장 분할] p{p_no}: '{title}'" + (f" ({item['reason']})" if item.get("reason") else ""))
             return ordered, True
@@ -64,7 +64,7 @@ class MissingTocWorkerMixin:
                     continue
                 is_t = (_plain_key(clean_r) == t_key) or (r_idx == 0 and len(clean_r) <= 65 and _plain_key(clean_r) in t_key)
                 if is_t and not has_title_in_paras:
-                    new_paras.append(OCRParagraph(spans=[TextSpan(title, True)], is_heading=True, heading_level=1, block_type="chapter_heading", reading_order=len(new_paras)))
+                    new_paras.append(OCRParagraph(spans=[TextSpan(title, True)], is_heading=True, heading_level=1, block_type="chapter_heading", reading_order=len(new_paras), is_toc_candidate=True))
                     has_title_in_paras = True
                 else:
                     new_paras.append(
@@ -75,11 +75,15 @@ class MissingTocWorkerMixin:
                         )
                     )
             if not has_title_in_paras:
-                new_paras.insert(0, OCRParagraph(spans=[TextSpan(title, True)], is_heading=True, heading_level=1, block_type="chapter_heading", reading_order=0))
+                new_paras.insert(0, OCRParagraph(spans=[TextSpan(title, True)], is_heading=True, heading_level=1, block_type="chapter_heading", reading_order=0, is_toc_candidate=True))
                 for idx_u, p_u in enumerate(new_paras):
                     p_u.reading_order = idx_u
             src_name, p_idx_m, part_m, fp_m = part_meta_by_page.get(p_no, ("", 0, None, ""))
-            if ent is not None and ent.get("type") == "text":
+            if ent is not None:
+                ent["type"] = "text"
+                ent.pop("image", None)
+                ent.pop("image_path", None)
+                ent.pop("chapter_title", None)
                 ent["paragraphs"] = new_paras
                 ent["ocr_error"] = ""
             elif part_m is not None:
@@ -100,6 +104,8 @@ class MissingTocWorkerMixin:
                 by_page[p_no] = new_ent
         elif ent is not None and ent.get("type") == "text":
             paras = _ordered_paragraphs(ent.get("paragraphs", []))
+            if any(p.is_toc_candidate and (_plain_key(p.plain_text) == _plain_key(title) or _plain_key(p.plain_text) in _plain_key(title)) for p in paras):
+                return ordered, False
             if 0 <= para_idx < len(paras):
                 tp = paras[para_idx]
                 tp.is_toc_entry = False
@@ -107,6 +113,8 @@ class MissingTocWorkerMixin:
                 tp.is_heading = True
                 tp.heading_level = 1
                 tp.block_type = "chapter_heading"
+                tp.is_toc_candidate = True
+                tp.is_bic_candidate = False
                 tp.spans = [TextSpan(title, tp.is_all_bold)]
                 ent["paragraphs"] = paras
             else:
@@ -118,12 +126,16 @@ class MissingTocWorkerMixin:
                         heading_level=1,
                         block_type="chapter_heading",
                         reading_order=0,
+                        is_toc_candidate=True,
                     ),
                 )
                 for idx_u, p_u in enumerate(paras):
                     p_u.reading_order = idx_u
                 ent["paragraphs"] = paras
 
+        cur_ent = by_page.get(p_no)
+        if cur_ent and cur_ent.get("type") == "text":
+            self.page_status.emit(p_no, "성공", f"[누락 목차 복구] '<title>{title}</title>' 추가", self._paragraphs_to_editable_text(cur_ent.get("paragraphs", [])))
         self.log.emit(f"[누락 목차 이미지 복구] p{p_no}: '{title}'" + (f" ({item['reason']})" if item.get("reason") else ""))
         return ordered, True
 
@@ -134,7 +146,7 @@ class MissingTocWorkerMixin:
 
         ch_list = []
         for ch in chapters:
-            if not ch.title or ch.title == "Table of Contents":
+            if not ch.title or is_toc_title_text(ch.title):
                 continue
             pages_in_ch = [int(it.get("page_no", 0)) for it in ch.items if int(it.get("page_no", 0)) > 0]
             first_p = min(pages_in_ch) if pages_in_ch else 0
@@ -228,7 +240,7 @@ class MissingTocWorkerMixin:
                 b_meta = [m for m in range_meta if m["page_no"] in set(b_pages)]
                 b_imgs = [(p, img) for p in b_pages if (img := original_loader(p)) is not None]
                 return transcriber.locate_missing_chapters_in_range(
-                    list(remaining_titles), b_meta, range_images=b_imgs, cancelled_fn=lambda: self._cancelled, log_cb=self.log.emit
+                    list(remaining_titles), b_meta, range_images=b_imgs, cancelled_fn=lambda: self._cancelled, log_cb=self._log_and_track
                 )
 
             batch_results = []
@@ -286,5 +298,6 @@ class MissingTocWorkerMixin:
             ordered = deduplicate_entries(sorted(ordered, key=lambda entry: int(entry.get("page_no", 0))))
             save_ocr_backup(backup_dir, ordered)
             _, chapters = export_light_novel(DIR_OUT, epub_path.stem, ordered, epub_path, self.opts.save_txt_folder, True, design)
+            self.chapters_updated.emit([c.title for c in chapters if c.title])
             self.log.emit(f"누락 목차 복구 완료: {recovered_total}개 장 추가 · 총 {len(chapters)}개 장으로 EPUB 재생성")
         return ordered, chapters

@@ -32,18 +32,26 @@ def is_toc_like_line(para: OCRParagraph) -> bool:
     return False
 
 
-def is_chapter_heading(para: OCRParagraph) -> bool:
-    if para.is_scene_break or para.is_toc_entry:
+def is_chapter_heading(para: OCRParagraph, strict_tags: bool = False) -> bool:
+    if para.is_scene_break or para.is_toc_entry or para.is_bic_candidate or para.block_type in {"section_heading", "subheading", "divider", "toc_title", "toc_entry"}:
         return False
     text = _clean_ruby(para.plain_text).strip()
-    if not text or len(text) > 70 or text.startswith(("「", "『", "【", "（", "(")) or text.endswith(("。", "、", "」", "』")):
+    if not text:
         return False
-    if para.block_type == "chapter_heading":
+    if para.is_toc_candidate or para.block_type == "chapter_heading":
         return True
+    if para.is_heading and para.heading_level == 1:
+        return True
+    if strict_tags:
+        return False
+    if len(text) > 70 or text.startswith(("「", "『", "【", "（", "(")):
+        return False
     if any(pattern.match(text) for pattern in SECTION_PATTERNS):
         return False
-    if any(pattern.match(text) for pattern in CHAPTER_PATTERNS):
+    if any(pattern.match(text) for pattern in CHAPTER_PATTERNS) and (not text.endswith(("。", "、", "」", "』")) or len(text) <= 55):
         return True
+    if text.endswith(("。", "、", "」", "』")):
+        return False
     if SYMBOL_CHAPTER_RE.match(text) and (para.is_heading or para.is_all_bold):
         return True
     if para.block_type in {"section_heading", "subheading"} or para.heading_level >= 2:
@@ -51,16 +59,20 @@ def is_chapter_heading(para: OCRParagraph) -> bool:
     return bool(para.is_heading and para.heading_level in (0, 1))
 
 
-def is_section_heading(para: OCRParagraph) -> bool:
-    if para.is_scene_break or para.is_toc_entry or para.block_type in {"toc_title", "toc_entry"} or is_chapter_heading(para):
+def is_section_heading(para: OCRParagraph, strict_tags: bool = False) -> bool:
+    if para.is_scene_break or para.is_toc_entry or para.block_type in {"toc_title", "toc_entry"} or is_chapter_heading(para, strict_tags=strict_tags):
         return False
     text = _clean_ruby(para.plain_text).strip()
-    if not text or len(text) > 80 or text.endswith(("。", "、", "」", "』")):
+    if not text:
         return False
-    if para.block_type in {"section_heading", "subheading"}:
+    if para.is_bic_candidate or para.block_type in {"divider", "section_heading", "subheading"}:
         return True
     if para.is_heading and para.heading_level >= 2:
         return True
+    if strict_tags:
+        return False
+    if len(text) > 80 or text.endswith(("。", "、", "」", "』")):
+        return False
     if any(pattern.match(text) for pattern in SECTION_PATTERNS):
         return True
     return bool(para.is_all_bold and len(text) <= 45)

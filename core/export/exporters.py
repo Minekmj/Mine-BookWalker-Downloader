@@ -144,7 +144,13 @@ def load_ocr_backup(backup_json_path: Path) -> List[Dict]:
 
 
 def export_light_novel(output_dir: Path, book_name: str, entries: List[Dict], epub_target_path: Path, save_txt_folder: bool = True, make_epub: bool = True, design: Optional[EpubDesignConfig] = None) -> tuple[Optional[Path], List[EpubChapter]]:
-    entries = deduplicate_entries(merge_page_continuations(entries))
+    cloned = []
+    for _e in entries:
+        _ne = dict(_e)
+        if _ne.get("type") == "text":
+            _ne["paragraphs"] = [OCRParagraph.from_dict(p.to_dict()) for p in (_e.get("paragraphs") or [])]
+        cloned.append(_ne)
+    entries = deduplicate_entries(merge_page_continuations(cloned))
     cfg = design or EpubDesignConfig()
     chapters = organize_entries_to_chapters(entries, cfg.scene_break_style)
     epub_out = None

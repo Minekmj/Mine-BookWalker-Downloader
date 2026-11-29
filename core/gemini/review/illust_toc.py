@@ -1,4 +1,6 @@
 import io
+import re
+from core.gemini.prompts import ILLUST_TOC_DETECT_PROMPT, ILLUST_TOC_VALIDATE_PROMPT
 import json
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -40,16 +42,7 @@ class IllustTocMixin:
             },
             "required": ["pages"],
         }
-        prompt = (
-            "あなたは電子書籍の挿絵ページから目次ページおよび章タイトル扉絵を判定・抽出するエンジンです。\n"
-            "添付された各挿絵画像（PAGE <page_no>）を確認し、それぞれのpage_noについてkindを判定してください。\n"
-            "規則：\n"
-            "1. 通常の挿絵・口絵・表紙など、目次でも章見出しでもない画像はkind=\"none\", title=\"\", entries=[]としてください。\n"
-            "2. 章タイトル一覧（目次表）が印刷されたページはkind=\"toc_list\"、titleに目次見出し（例：目次）、entriesに各目次項目を上から（縦書きは右から左へ）読み順で入れてください。ページ番号がなくても目次一覧ならtoc_listです。\n"
-            "3. 背景やイラストとともに「プロローグ」「第1章 ○○」「I ◆ ○○」「エピローグ」「あとがき」「番外編」など単一の章・節タイトルが描かれている扉絵はkind=\"chapter_title\"、titleにその章タイトルのみを原本の文字どおりに入れ、entries=[]としてください。\n"
-            "4. 絶対に他言語（韓国語・英語など）へ翻訳しないでください。ルビ（ふりがな）のみ除外し、原本に印刷された文字のみを返してください。\n"
-            "5. 入力されたすべてのpage_noについて結果をpages配列で返してください。reasonは必ず韓国語（한국어）で記述してください。"
-        ) + self._extra_prompt("prompt_extra_illust_toc")
+        prompt = ILLUST_TOC_DETECT_PROMPT + self._extra_prompt("prompt_extra_illust_toc")
 
         def run_batch_resilient(sub_batch: List[Tuple[int, Image.Image]], label: str) -> List[Dict]:
             config = self._make_config(types, 0.0, 8192, schema, "HIGH")
@@ -69,6 +62,7 @@ class IllustTocMixin:
                     log_cb=log_cb,
                     label=label,
                     fast_fail_on_json_error=len(sub_batch) > 1,
+                    fast_fail_on_empty_streak=2 if len(sub_batch) > 1 else 0,
                 )
                 return list((data.get("pages", []) if isinstance(data, dict) else []) or [])
             except InterruptedError:
@@ -103,7 +97,7 @@ class IllustTocMixin:
                     continue
                 kind = str(item.get("kind", "none") or "none").strip().lower()
                 title = str(item.get("title", "")).strip()
-                entries = [str(e).strip() for e in (item.get("entries", []) or []) if str(e).strip()]
+                entries = [re.sub(r"\s+\d{1,4}$", "", str(e).strip()).strip() for e in (item.get("entries", []) or []) if str(e).strip()]
                 if kind == "toc_list" and entries:
                     seen_pages.add(page_no)
                     detected.append({
@@ -152,14 +146,7 @@ class IllustTocMixin:
             },
             "required": ["approved"],
         }
-        prompt = (
-            "あなたは電子書籍の挿絵由来・目次候補の文脈判定エンジンです。\n"
-            "各候補（candidates）は挿絵画像から抽出された章タイトル候補（page_no, title）です。直前の本文（prev_context）と直後の本文（next_context）、および既存の章一覧（existing_chapters）を確認し、その挿絵位置で新しい章として分割するのが自然かつ妥当か判定してください。\n"
-            "規則：\n"
-            "1. 前後の文脈（prev_contextの終わりとnext_contextの始まり）が場面転換や新章開始として自然であればapprovedに含めてください。\n"
-            "2. 会話の途中や一文の途中など明らかに不自然な挿絵キャプションや装飾文字は除外してください。\n"
-            "3. chapter_titleは原本どおりの日本語のみを返し、絶対に翻訳しないでください。reasonは必ず韓国語（한국어）で記述してください。\n"
-        ) + self._extra_prompt("prompt_extra_illust_toc") + "DATA: "
+        prompt = ILLUST_TOC_VALIDATE_PROMPT + self._extra_prompt("prompt_extra_illust_toc") + "DATA: "
         payload = {"existing_chapters": existing_chapters, "candidates": candidates}
         config = self._make_config(types, 0.0, 4096, schema, "HIGH")
         data = self._generate_json_with_retry(

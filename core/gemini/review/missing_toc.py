@@ -1,4 +1,5 @@
 import io
+from core.gemini.prompts import MISSING_TOC_PROMPT
 import json
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -39,15 +40,7 @@ class MissingTocMixin:
             },
             "required": ["found"],
         }
-        prompt_prefix = (
-            "あなたは電子書籍の欠落章見出し特定エンジンです。以下のページ範囲の中に、印刷目次には存在するが現在の章構成から欠落している章見出し（missing_titles）が含まれています。\n"
-            "各ページのOCRメタ情報（pages）および添付されているページ原本画像を確認し、それぞれのmissing_titlesが実際に開始する正確なpage_noを特定してください。\n"
-            "規則：\n"
-            "1. 絶対に他言語（韓国語・英語など）へ翻訳しないでください。chapter_titleおよびparagraphsは必ず原本の日本語のみを返してください。\n"
-            "2. 既存のテキストページ内の段落に既にその見出しが含まれている場合（記号やローマ数字だけが抜けていたり、本文と繋がっている場合を含む）は、そのpage_noとpara_indexを返し、need_full_reocr=falseにしてください。本文と繋がって1段落になっている場合は、そのページの見出しと本文を正しく行分けした文字列配列をparagraphsに入れてneed_full_reocr=trueにしても構いません。\n"
-            "3. もしそのページが誤って挿絵（type='illustration'）に分類されてOCRがスキップされていた場合や、OCR時に見出し行が完全に抜けていた場合は、添付画像からそのページ内の章見出しと本文（ルビ除外）をすべて正確に日本語で文字起こししてparagraphs配列（1要素=1段落、先頭にchapter_title）で返し、need_full_reocr=true、para_index=0としてください。\n"
-            "4. 添付画像またはOCRテキスト上にmissing_titlesの章タイトル文字列が実際に印刷・描画されているページだけをfoundに入れてください。(3/43)のような番号表記や物語の文脈だけから章の開始を推測・捏造することは絶対禁止です。該当ページがなければfoundは空配列[]を返してください。reasonは必ず韓国語（한국어）で記述してください。\n"
-        ) + self._extra_prompt("prompt_extra_missing_toc") + "DATA: "
+        prompt_prefix = MISSING_TOC_PROMPT + self._extra_prompt("prompt_extra_missing_toc") + "DATA: "
 
         def run_range_resilient(sub_meta: List[Dict], sub_imgs: List[Tuple[int, Image.Image]], label: str) -> List[Dict]:
             payload = {"missing_titles": missing_titles, "pages": sub_meta}
@@ -69,6 +62,7 @@ class MissingTocMixin:
                     log_cb=log_cb,
                     label=label,
                     fast_fail_on_json_error=can_split,
+                    fast_fail_on_empty_streak=2 if can_split else 0,
                 )
                 return list((data.get("found", []) if isinstance(data, dict) else []) or [])
             except InterruptedError:

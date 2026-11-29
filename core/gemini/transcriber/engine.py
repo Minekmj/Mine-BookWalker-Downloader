@@ -3,6 +3,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from core.gemini.images import _make_labeled_png_bytes
 from core.gemini.markup import (
+    _is_empty_response_error,
     _is_json_parse_error,
     _is_rate_limit_error,
     _is_transient_gemini_error,
@@ -14,7 +15,8 @@ from core.gemini.prompts import build_transcribe_system_prompt
 from core.gemini.review import ReviewMixin
 from core.gemini.schema import TRANSCRIBE_SCHEMA
 from core.gemini.transcriber.models import GeminiPageResult, ImageOrLoader
-from core.gemini.transcriber.parser import parse_page_paragraphs
+import re
+from core.gemini.transcriber.parser import parse_line_dict_paragraphs, parse_page_paragraphs
 from core.gemini.transcriber.split_helper import split_page_image_safe
 
 
@@ -58,7 +60,6 @@ class GeminiTranscriber(ReviewMixin):
             "temperature": float(max(0.0, min(1.5, temperature))),
             "max_output_tokens": 32768,
             "response_mime_type": "application/json",
-            "response_schema": TRANSCRIBE_SCHEMA,
             "safety_settings": safety,
         }
         model_l = (model_to_use or "").lower()
@@ -98,9 +99,15 @@ class GeminiTranscriber(ReviewMixin):
             mapping_desc.append(f"IMAGE {seq_idx} -> page_no={page_no}")
 
         if self.language == "ja":
-            contents.append("各画像を順番通りにそのままJSONへ文字起こししてください（翻訳禁止・原本の日本語のみ出力）：\n" + "\n".join(mapping_desc))
+            contents.append(
+                "各画像を1枚ずつ完全に独立して文字起こしし、{\"page<page_no>\": {\"1\": \"...\", \"2\": \"...\"}} 形式のJSONのみで返してください（他画像との連結禁止）：\n"
+                + "\n".join(mapping_desc)
+            )
         else:
-            contents.append("Transcribe each image strictly in order into JSON:\n" + "\n".join(mapping_desc))
+            contents.append(
+                "Transcribe each image independently into {\"page<page_no>\": {\"1\": \"...\", \"2\": \"...\"}} JSON:\n"
+                + "\n".join(mapping_desc)
+            )
 
         config = self._build_transcribe_config(types, temperature, model_to_use)
         resp = self.pool.generate(
@@ -115,29 +122,44 @@ class GeminiTranscriber(ReviewMixin):
             raise ValueError("Gemini 응답이 비어 있습니다 (안전 필터 또는 빈 출력).")
 
         data = _loads_json_relaxed(raw_text)
-        pages_raw = data.get("pages", [])
         seq_to_pno = {seq_idx: p_no for seq_idx, (p_no, _) in enumerate(batch, start=1)}
         expected_set = {p for p, _ in batch}
         parsed_map: Dict[int, GeminiPageResult] = {}
 
-        for p_item in pages_raw:
-            p_no = int(p_item.get("page_no", -1))
-            img_idx = int(p_item.get("image_index", -1))
-            if img_idx in seq_to_pno:
-                p_no = seq_to_pno[img_idx]
-            elif p_no not in expected_set:
-                continue
-
-            ends_open = bool(p_item.get("ends_open", False))
-            raw_paras = p_item.get("paragraphs", [])
-            para_objs = parse_page_paragraphs(raw_paras, ends_open, p_no, self.language)
-            parsed_map[p_no] = GeminiPageResult(
-                page_no=p_no,
-                paragraphs=para_objs,
-                used_temp=temperature,
-                used_model=model_to_use,
-                ink_ratio=ink_ratios.get(p_no, -1.0),
-            )
+        if isinstance(data, dict) and isinstance(data.get("pages"), list):
+            for p_item in data.get("pages", []):
+                p_no = int(p_item.get("page_no", -1))
+                img_idx = int(p_item.get("image_index", -1))
+                if img_idx in seq_to_pno:
+                    p_no = seq_to_pno[img_idx]
+                elif p_no not in expected_set:
+                    continue
+                ends_open = bool(p_item.get("ends_open", False))
+                raw_paras = p_item.get("paragraphs", [])
+                para_objs = parse_page_paragraphs(raw_paras, ends_open, p_no, self.language)
+                parsed_map[p_no] = GeminiPageResult(
+                    page_no=p_no,
+                    paragraphs=para_objs,
+                    used_temp=temperature,
+                    used_model=model_to_use,
+                    ink_ratio=ink_ratios.get(p_no, -1.0),
+                )
+        elif isinstance(data, dict):
+            for key, val in data.items():
+                m = re.search(r"(\d+)", str(key))
+                if not m or not isinstance(val, dict):
+                    continue
+                p_no = int(m.group(1))
+                if p_no not in expected_set:
+                    continue
+                para_objs = parse_line_dict_paragraphs(val, p_no, self.language)
+                parsed_map[p_no] = GeminiPageResult(
+                    page_no=p_no,
+                    paragraphs=para_objs,
+                    used_temp=temperature,
+                    used_model=model_to_use,
+                    ink_ratio=ink_ratios.get(p_no, -1.0),
+                )
 
         return parsed_map
 
@@ -150,12 +172,14 @@ class GeminiTranscriber(ReviewMixin):
         model_override: Optional[str] = None,
         max_attempts: Optional[int] = None,
         split_depth: int = 0,
+        on_partial_done: Optional[Callable[[Dict[int, GeminiPageResult]], None]] = None,
     ) -> Tuple[Dict[int, GeminiPageResult], Dict[int, str]]:
         results: Dict[int, GeminiPageResult] = {}
         failures: Dict[int, str] = {}
         pending = list(batch)
         base_temp = self.temperature if start_temp is None else float(start_temp)
         attempts = max(1, int(max_attempts if max_attempts is not None else self.max_retries))
+        consecutive_empty = 0
 
         for attempt in range(1, attempts + 1):
             if not pending or (cancelled_fn and cancelled_fn()):
@@ -169,6 +193,9 @@ class GeminiTranscriber(ReviewMixin):
                     model_override=model_override,
                     cancelled_fn=cancelled_fn,
                 )
+                consecutive_empty = 0
+                if got and on_partial_done is not None:
+                    on_partial_done(got)
                 results.update(got)
                 pending = [(p, img) for p, img in pending if p not in results]
                 if not pending:
@@ -181,22 +208,29 @@ class GeminiTranscriber(ReviewMixin):
                 err_str = str(exc) or type(exc).__name__
                 for p, _ in pending:
                     failures[p] = err_str
+                if _is_empty_response_error(exc):
+                    consecutive_empty += 1
+                else:
+                    consecutive_empty = 0
                 if log_cb:
                     log_cb(f"요청 오류 {[p for p, _ in pending]} (시도 {attempt}/{attempts}, temp={cur_temp}): {err_str}")
-                if len(pending) > 1 and (_is_json_parse_error(exc) or (not _is_transient_gemini_error(exc) and attempt >= 2)):
+                empty_split = consecutive_empty >= 2
+                if empty_split and log_cb:
+                    log_cb(f"응답이 2회 연속 비어 있어 즉시 분할 재시도 {[p for p, _ in pending]}")
+                if len(pending) > 1 and (empty_split or _is_json_parse_error(exc) or (not _is_transient_gemini_error(exc) and attempt >= 2)):
                     mid = len(pending) // 2
                     l_res, l_fail = self.transcribe_batch_resilient(
-                        pending[:mid], cancelled_fn, log_cb, start_temp=cur_temp, model_override=model_override, max_attempts=3
+                        pending[:mid], cancelled_fn, log_cb, start_temp=cur_temp, model_override=model_override, max_attempts=3, on_partial_done=on_partial_done
                     )
                     r_res, r_fail = self.transcribe_batch_resilient(
-                        pending[mid:], cancelled_fn, log_cb, start_temp=cur_temp, model_override=model_override, max_attempts=3
+                        pending[mid:], cancelled_fn, log_cb, start_temp=cur_temp, model_override=model_override, max_attempts=3, on_partial_done=on_partial_done
                     )
                     results.update(l_res)
                     results.update(r_res)
                     failures.update(l_fail)
                     failures.update(r_fail)
                     return results, {p: f for p, f in failures.items() if p not in results}
-                if len(pending) == 1 and split_depth < 3 and (_is_json_parse_error(exc) or (not _is_transient_gemini_error(exc) and attempt >= 2)):
+                if len(pending) == 1 and split_depth < 3 and (empty_split or _is_json_parse_error(exc) or (not _is_transient_gemini_error(exc) and attempt >= 2)):
                     p_no, img_or_fn = pending[0]
                     raw_img = img_or_fn() if callable(img_or_fn) else img_or_fn
                     halves = split_page_image_safe(raw_img, vertical_text=(self.orientation == "vertical"))
@@ -214,7 +248,7 @@ class GeminiTranscriber(ReviewMixin):
                             combined_paras = list(res1[p_no].paragraphs) + list(res2[p_no].paragraphs)
                             for r_idx, para_obj in enumerate(combined_paras):
                                 para_obj.reading_order = r_idx
-                            return {
+                            combined_res = {
                                 p_no: GeminiPageResult(
                                     page_no=p_no,
                                     paragraphs=combined_paras,
@@ -222,7 +256,10 @@ class GeminiTranscriber(ReviewMixin):
                                     used_model=res2[p_no].used_model,
                                     ink_ratio=compute_page_ink_ratio(raw_img),
                                 )
-                            }, {}
+                            }
+                            if on_partial_done is not None:
+                                on_partial_done(combined_res)
+                            return combined_res, {}
                         err_msg = fail1.get(p_no) or fail2.get(p_no) or err_str
                         return {}, {p_no: err_msg}
                 if _is_rate_limit_error(exc):
@@ -252,7 +289,7 @@ class GeminiTranscriber(ReviewMixin):
 
         ex = ThreadPoolExecutor(max_workers=max(1, int(max_concurrent)))
         try:
-            pending = {ex.submit(self.transcribe_batch_resilient, b, cancelled_fn, log_cb) for b in batches}
+            pending = {ex.submit(self.transcribe_batch_resilient, b, cancelled_fn, log_cb, None, None, None, 0, on_batch_done) for b in batches}
             while pending:
                 if cancelled_fn and cancelled_fn():
                     for fut in list(pending):
@@ -272,8 +309,6 @@ class GeminiTranscriber(ReviewMixin):
                     res_map, fail_map = fut.result()
                     all_results.update(res_map)
                     all_failures.update(fail_map)
-                    if on_batch_done and res_map:
-                        on_batch_done(res_map)
         except BaseException:
             ex.shutdown(wait=False, cancel_futures=True)
             raise

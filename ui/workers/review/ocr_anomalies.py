@@ -53,7 +53,7 @@ class OcrAnomaliesMixin:
             cur_page_temp = float(ocr_used_temps.get(page_no, self.opts.gemini_temperature))
             if self.opts.gemini_z_retry and page_no not in failed_pages:
                 retry_start_temp = min(1.5, cur_page_temp + float(self.opts.gemini_temp_step))
-                result_map, _ = transcriber.transcribe_batch_resilient([(page_no, target_img)], cancelled_fn=lambda: self._cancelled, log_cb=self.log.emit, start_temp=retry_start_temp, max_attempts=1)
+                result_map, _ = transcriber.transcribe_batch_resilient([(page_no, target_img)], cancelled_fn=lambda: self._cancelled, log_cb=self._log_and_track, start_temp=retry_start_temp, max_attempts=1)
                 self._emit_token_usage(transcriber)
                 retry_result = result_map.get(page_no)
                 if retry_result and retry_result.paragraphs:
@@ -87,7 +87,7 @@ class OcrAnomaliesMixin:
                 if action == "retry_gemini":
                     retry_temp = float(decision.get("temperature", cur_page_temp))
                     retry_model = decision.get("model") or cur_model
-                    result_map, retry_failures = transcriber.transcribe_batch_resilient([(page_no, target_img)], cancelled_fn=lambda: self._cancelled, log_cb=self.log.emit, start_temp=retry_temp, model_override=retry_model, max_attempts=1)
+                    result_map, retry_failures = transcriber.transcribe_batch_resilient([(page_no, target_img)], cancelled_fn=lambda: self._cancelled, log_cb=self._log_and_track, start_temp=retry_temp, model_override=retry_model, max_attempts=1)
                     self._emit_token_usage(transcriber)
                     result = result_map.get(page_no)
                     if result and result.paragraphs:
@@ -105,6 +105,7 @@ class OcrAnomaliesMixin:
                         if record.get("z_anomaly"):
                             self.log.emit(f"[OCR 재시도 후에도 통계 이상] p{page_no}: {record['char_count']}자 (Z={record['z_score']})")
                             if policy != "ask" or bulk_decision is not None:
+                                self.page_status.emit(page_no, "성공", f"OCR 재시도 반영 ({record['char_count']}자)", self._paragraphs_to_editable_text(result.paragraphs))
                                 break
                             error = f"재시도 후에도 문자 수 통계 이상 (Z={record['z_score']})"
                             current_text = self._paragraphs_to_editable_text(result.paragraphs)
@@ -112,10 +113,13 @@ class OcrAnomaliesMixin:
                             cur_page_temp = retry_temp
                             continue
                         self.log.emit(f"[OCR 재시도 반영 · 정상화] p{page_no} ({record['char_count']}자, Z={record['z_score']})")
+                        self.page_status.emit(page_no, "성공", f"OCR 재시도 정상화 ({record['char_count']}자)", self._paragraphs_to_editable_text(result.paragraphs))
                         break
                     retry_err = retry_failures.get(page_no, "결과 없음")
                     self.log.emit(f"[OCR 재시도 실패] p{page_no}: {retry_err}")
                     if policy != "ask" or bulk_decision is not None:
+                        if page_no not in failed_pages:
+                            self.page_status.emit(page_no, "성공", "기존 OCR 유지", current_text)
                         break
                     error = f"재시도 실패 ({retry_err})"
                     cur_model = retry_model
@@ -128,6 +132,7 @@ class OcrAnomaliesMixin:
                     entries_map[page_no] = self._make_illustration_entry(
                         page_no, source_name, part_index, part, source_key, "사용자 미리보기/검수 지정 삽화", raw_image=target_img, fingerprint=fp
                     )
+                    self.page_status.emit(page_no, "성공", "사용자 지정 삽화", "")
                     break
                 elif action == "skip":
                     entries_map.pop(page_no, None)
@@ -135,9 +140,12 @@ class OcrAnomaliesMixin:
                 elif decision.get("edited_text") is not None and not is_bulk_replay:
                     paragraphs = self._editable_text_to_paragraphs(decision["edited_text"])
                     entries_map[page_no] = self._make_text_entry(page_no, source_name, part_index, part, source_key, paragraphs, fingerprint=fp)
+                    self.page_status.emit(page_no, "성공", "사용자 직접 수정", decision["edited_text"])
                     break
                 else:
                     self.log.emit(f"[기존 OCR 유지] p{page_no}")
+                    if page_no not in failed_pages:
+                        self.page_status.emit(page_no, "성공", "기존 OCR 유지", current_text)
                     break
             self.progress_stage.emit(f"3/5 이상치 검토 ({idx}/{total_anom})")
             self.progress.emit(idx, total_anom)

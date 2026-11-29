@@ -2,7 +2,7 @@ import re
 import time
 from typing import Callable, Optional
 
-from core.gemini.markup import _is_json_parse_error, _is_rate_limit_error, _loads_json_relaxed
+from core.gemini.markup import _is_empty_response_error, _is_json_parse_error, _is_rate_limit_error, _loads_json_relaxed
 
 _HANGUL_RE = re.compile(r"[\uAC00-\uD7A3\u1100-\u11FF\u3130-\u318F]")
 
@@ -38,9 +38,10 @@ class ReviewBaseMixin:
         if hasattr(types_mod, "ThinkingConfig"):
             try:
                 if "gemini-3" in model_l:
-                    kwargs["thinking_config"] = types_mod.ThinkingConfig(thinking_level=lvl)
+                    g3_lvl = "LOW" if lvl in ("1", "LOW", "MINIMAL") else lvl
+                    kwargs["thinking_config"] = types_mod.ThinkingConfig(thinking_level=g3_lvl)
                 elif "gemini-2.5" in model_l:
-                    budget = 8192 if lvl == "HIGH" else 2048
+                    budget = 8192 if lvl == "HIGH" else (1024 if lvl in ("1", "LOW", "MINIMAL") else 2048)
                     kwargs["thinking_config"] = types_mod.ThinkingConfig(thinking_budget=budget)
             except Exception:
                 pass
@@ -62,10 +63,12 @@ class ReviewBaseMixin:
         label: str = "검수",
         max_attempts: Optional[int] = None,
         fast_fail_on_json_error: bool = False,
+        fast_fail_on_empty_streak: int = 0,
     ):
         attempts = max(1, int(max_attempts if max_attempts is not None else self.max_retries))
         last_exc: Optional[Exception] = None
         cur_config = config
+        consecutive_empty = 0
         for attempt in range(1, attempts + 1):
             if cancelled_fn and cancelled_fn():
                 raise InterruptedError("취소됨")
@@ -79,11 +82,18 @@ class ReviewBaseMixin:
                 raw = (getattr(response, "text", None) or "").strip()
                 if not raw:
                     raise ValueError("Gemini 검수 응답이 비어 있습니다.")
+                consecutive_empty = 0
                 return _loads_json_relaxed(raw)
             except InterruptedError:
                 raise
             except Exception as exc:
                 last_exc = exc
+                if _is_empty_response_error(exc):
+                    consecutive_empty += 1
+                else:
+                    consecutive_empty = 0
+                if fast_fail_on_empty_streak > 0 and consecutive_empty >= fast_fail_on_empty_streak:
+                    raise
                 if fast_fail_on_json_error and _is_json_parse_error(exc):
                     raise
                 if attempt >= attempts or not is_retryable_review_error(exc):

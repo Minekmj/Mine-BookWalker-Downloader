@@ -10,7 +10,7 @@ from core.vision.image_utils import load_image_rgb
 from core.vision.novel_detector import SplitPart
 from core.vision.page_pipeline import prepare_text_ocr_image
 from core.config.paths import DIR_BACK_OCR, DIR_EPUB, DIR_OUT
-from core.ocr.continuity import merge_page_continuations
+from core.ocr import apply_local_pre_corrections
 
 
 class NovelMixin():
@@ -18,7 +18,7 @@ class NovelMixin():
         if transcriber is None:
             return
         usage = transcriber.get_token_usage()
-        self.token_usage.emit(usage["input_tokens"], usage["output_tokens"], usage["total_tokens"])
+        self.token_usage.emit(usage["input_tokens"], usage["output_tokens"], usage["total_tokens"], usage.get("requests", 0))
 
     def _run_novel(self, expanded_parts: List[tuple], workers: int):
         book_name = self.opts.book_title.strip() or self.opts.input_dir.name or "output_novel"
@@ -34,6 +34,12 @@ class NovelMixin():
         part_meta_by_page: Dict[int, tuple] = {}
         run_tmp = getattr(self, "_run_tmp_dir", None)
 
+        init_meta = [
+            (page_no, bool(part.is_illustration), str(part_path or ""))
+            for page_no, (_, _, part, part_path, _, blank) in enumerate(expanded_parts, start=1)
+            if not blank and part_path is not None
+        ]
+        self.pages_initialized.emit(init_meta)
         for page_no, (source_name, part_index, part, part_path, fp, blank) in enumerate(expanded_parts, start=1):
             if part_path is not None:
                 path_by_page[page_no] = part_path
@@ -56,9 +62,19 @@ class NovelMixin():
                 for page_no, entry in old_by_page.items():
                     if page_no <= total and entry.get("ocr_version", 0) >= 4 and entry.get("source_key") == source_keys.get(page_no):
                         if not entry.get("source_config"):
-                            entry["source_config"] = self._source_config()
+                            _src_n = str(entry.get("source_name", ""))
+                            _p_idx = int(entry.get("source_part_index", 0))
+                            _fp_v = str(entry.get("page_fingerprint", ""))
+                            entry["source_config"] = self._source_config(source_name=_src_n, override_key=f"{_src_n}::{_p_idx}::{_fp_v}")
                         entries_map[page_no] = entry
                         reused += 1
+                        if entry.get("type") == "illustration":
+                            if entry.get("image_path"):
+                                self.page_image_updated.emit(page_no, str(entry["image_path"]))
+                            self.page_status.emit(page_no, "성공", "백업 재사용 (삽화)", "")
+                        else:
+                            t_prev = self._paragraphs_to_editable_text(entry.get("paragraphs", []))
+                            self.page_status.emit(page_no, "성공", f"백업 재사용 ({sum(len(p.plain_text) for p in entry.get('paragraphs', []))}자)", t_prev)
                 self.log.emit(f"백업 확인: {reused}/{total}페이지 재사용")
             except Exception as exc:
                 self.log.emit(f"백업을 읽지 못해 새로 인식합니다: {exc}")
@@ -80,6 +96,8 @@ class NovelMixin():
             elif not part.is_illustration or in_backup:
                 def make_loader(p_path=part_path, meta_p=part):
                     raw = load_image_rgb(p_path)
+                    if meta_p.header_cut_applied:
+                        return raw
                     temp_part = SplitPart(
                         raw,
                         meta_p.split_note,
@@ -125,6 +143,10 @@ class NovelMixin():
                     side_crop=side_crops.get(override_key),
                 )
                 self.log.emit(f"[{page_no}/{total}] 로컬 삽화 판정: {part.analysis_reason}")
+                ill_ent = entries_map.get(page_no, {})
+                if ill_ent.get("image_path"):
+                    self.page_image_updated.emit(page_no, str(ill_ent["image_path"]))
+                self.page_status.emit(page_no, "성공", f"로컬 삽화 판정: {part.analysis_reason}", "")
                 self.progress_stage.emit(f"2/5 삽화 정리 ({idx}/{ill_total})")
                 self.progress.emit(idx, ill_total)
 
@@ -163,13 +185,14 @@ class NovelMixin():
                         ocr_done += 1
                         char_count = sum(len(paragraph.plain_text) for paragraph in result.paragraphs)
                         self.log.emit(f"[{page_no}/{total}] OCR {char_count}자")
+                        self.page_status.emit(page_no, "성공", f"OCR {char_count}자", self._paragraphs_to_editable_text(result.paragraphs))
                         self.progress_stage.emit(f"2/5 Gemini OCR ({ocr_done}/{ocr_total})")
                         self.progress.emit(min(ocr_total, ocr_done), ocr_total)
                     save_ocr_backup(backup_dir, [entries_map[index] for index in sorted(entries_map)])
                     self._emit_token_usage(transcriber)
 
             try:
-                _, failed_pages = transcriber.transcribe_pages_parallel(text_targets, batch_size=max(1, int(self.opts.gemini_batch_size)), max_concurrent=self.opts.gemini_max_concurrent, on_batch_done=save_batch, log_cb=self.log.emit, cancelled_fn=lambda: self._cancelled)
+                _, failed_pages = transcriber.transcribe_pages_parallel(text_targets, batch_size=max(1, int(self.opts.gemini_batch_size)), max_concurrent=self.opts.gemini_max_concurrent, on_batch_done=save_batch, log_cb=self._log_and_track, cancelled_fn=lambda: self._cancelled)
             except InterruptedError:
                 with lock:
                     save_ocr_backup(backup_dir, [entries_map[index] for index in sorted(entries_map)])
@@ -198,6 +221,7 @@ class NovelMixin():
                 )
                 ocr_done += 1
                 self.log.emit(f"[OCR 실패] p{page_no}: 원본은 본문 분류로 유지 ({error})")
+                self.page_status.emit(page_no, "실패", f"OCR 실패: {error}", "")
             self.progress_stage.emit(f"2/5 Gemini OCR ({ocr_total}/{ocr_total})")
             self.progress.emit(ocr_total, ocr_total)
             ocr_usage = transcriber.get_token_usage()
@@ -223,7 +247,10 @@ class NovelMixin():
 
         self.progress_stage.emit("4/5 EPUB·파일 생성 중")
         self.progress.emit(0, 2)
-        entries = merge_page_continuations(deduplicate_entries([entries_map[index] for index in sorted(entries_map)]))
+        entries = deduplicate_entries([entries_map[index] for index in sorted(entries_map)])
+        local_fixed = apply_local_pre_corrections(entries)
+        if local_fixed:
+            self.log.emit(f"로컬 선행 교정 완료: {local_fixed}건 (연속 기호·태그 병합 / 인접 페이지 중복 제거)")
         save_ocr_backup(backup_dir, entries)
         self.progress.emit(1, 2)
         self.log.emit(f"백업 저장 완료: {backup_json}")
@@ -234,6 +261,7 @@ class NovelMixin():
         epub_out, chapters = export_light_novel(DIR_OUT, book_name, entries, epub_target, self.opts.save_txt_folder, self.opts.make_epub, design)
         self.progress.emit(2, 2)
         self.log.emit(f"생성된 장 {len(chapters)}개: " + " / ".join(chapter.title for chapter in chapters))
+        self.chapters_updated.emit([c.title for c in chapters if c.title])
 
         def original_loader(p_no: int):
             p = path_by_page.get(p_no)
@@ -244,6 +272,8 @@ class NovelMixin():
             if meta is not None:
                 meta_p = meta[2]
                 if not meta_p.is_illustration:
+                    if meta_p.header_cut_applied:
+                        return raw
                     temp_part = SplitPart(
                         raw,
                         meta_p.split_note,
@@ -266,6 +296,9 @@ class NovelMixin():
                 original_loader,
                 backup_dir,
             )
+            if not self._cancelled:
+                epub_out, chapters = export_light_novel(DIR_OUT, book_name, entries, epub_target, self.opts.save_txt_folder, self.opts.make_epub, design)
+                self.chapters_updated.emit([c.title for c in chapters if c.title])
 
         total_usage = transcriber.get_token_usage()
         self._emit_token_usage(transcriber)

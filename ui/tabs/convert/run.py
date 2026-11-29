@@ -6,6 +6,7 @@ from core.gemini import parse_api_keys
 from core.config.paths import DIR_BACK_OCR, DIR_EPUB, DIR_OUT
 from ui.dialogs.correction_preview_dialog import CorrectionPreviewDialog
 from ui.dialogs.fail_dialog import FailureReviewDialog
+from ui.dialogs.live_progress_dialog import LiveProgressDialog
 from ui.workers import EpubOnlyOptions, EpubOnlyWorker, ProcessOptions, ProcessWorker
 
 
@@ -71,8 +72,6 @@ class RunMixin():
             scene_break_style=str(self.adv.get("scene_break_style", "stars")),
             epub_design=dict(self.adv),
         )
-        self.log_box.clear()
-        self.btn_log_toggle.setChecked(True)
         self.progress_bar.setVisible(True)
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
@@ -82,7 +81,6 @@ class RunMixin():
         self.worker = EpubOnlyWorker(opts)
         self.worker.progress.connect(self._on_progress)
         self.worker.progress_stage.connect(self._on_progress_stage)
-        self.worker.log.connect(self.log_box.appendPlainText)
         self.worker.finished_ok.connect(self._on_finished)
         self.worker.failed.connect(self._on_failed)
         self.worker.start()
@@ -129,7 +127,9 @@ class RunMixin():
             gemini_review_ocr=bool(self.adv.get("gemini_review_ocr", True)), gemini_review_paragraphs=bool(self.adv.get("gemini_review_paragraphs", True)),
             gemini_review_headings=bool(self.adv.get("gemini_review_headings", True)), gemini_review_toc=bool(self.adv.get("gemini_review_toc", True)),
             gemini_review_illust_toc=bool(self.adv.get("gemini_review_illust_toc", True)), gemini_review_duplicates=bool(self.adv.get("gemini_review_duplicates", True)),
-            gemini_review_illustrations=bool(self.adv.get("gemini_review_illustrations", True)), gemini_review_passes=max(1, min(3, int(self.adv.get("gemini_review_passes", 2)))),
+            gemini_review_illustrations=bool(self.adv.get("gemini_review_illustrations", True)),
+            gemini_review_page_check=bool(self.adv.get("gemini_review_page_check", True)),
+            gemini_page_check_batch_size=max(1, min(30, int(self.adv.get("gemini_page_check_batch_size", 15)))), gemini_review_passes=max(1, min(3, int(self.adv.get("gemini_review_passes", 2)))),
             gemini_review_batch_size=max(1, min(30, int(self.adv.get("gemini_review_batch_size", 15)))),
             gemini_illust_toc_batch_size=max(1, min(20, int(self.adv.get("gemini_illust_toc_batch_size", 5)))),
             gemini_missing_toc_batch_size=max(1, min(20, int(self.adv.get("gemini_missing_toc_batch_size", 8)))),
@@ -142,20 +142,29 @@ class RunMixin():
             illust_side_crops=dict(self._illust_side_crops), illust_no_merge=dict(self._illust_no_merge), no_auto_separate=dict(self._no_auto_separate),
         )
 
-        self.log_box.clear()
-        self.btn_log_toggle.setChecked(True)
         self.progress_bar.setVisible(True)
         self.progress_bar.setFormat("준비 중 · %p%")
         self.progress_bar.setRange(0, 1)
         self.progress_bar.setValue(0)
-        self.lbl_token_usage.setVisible(is_novel)
-        self.lbl_token_usage.setText("토큰 사용량 · 입력 0 · 출력 0 · 합계 0")
         self._set_button_running(True)
+        self._live_dlg = None
+        if is_novel:
+            self._live_dlg = LiveProgressDialog(f"진행 현황 · {title}", parent=self)
+            self._live_dlg.show()
         self.worker = ProcessWorker(opts)
         self.worker.progress.connect(self._on_progress)
         self.worker.progress_stage.connect(self._on_progress_stage)
         self.worker.token_usage.connect(self._on_token_usage)
-        self.worker.log.connect(self.log_box.appendPlainText)
+        if self._live_dlg is not None:
+            self.worker.pages_initialized.connect(self._live_dlg.init_pages)
+            self.worker.page_status.connect(self._live_dlg.update_page_status)
+            self.worker.page_image_updated.connect(self._live_dlg.update_page_image)
+            self.worker.chapters_updated.connect(self._live_dlg.update_chapters)
+            self.worker.progress.connect(self._live_dlg.set_progress)
+            self.worker.progress_stage.connect(self._live_dlg.set_stage)
+            self.worker.token_usage.connect(self._live_dlg.update_tokens)
+            self.worker.log.connect(self._live_dlg.append_log)
+            self.worker.run_tmp_ready.connect(self._live_dlg.set_run_tmp_dir)
         self.worker.review_needed.connect(self._on_review_needed)
         self.worker.correction_preview_needed.connect(self._on_correction_preview_needed)
         self.worker.finished_ok.connect(self._on_finished)
@@ -183,41 +192,73 @@ class RunMixin():
     def _on_progress_stage(self, stage: str):
         self.progress_bar.setFormat(f"{stage} · %p%")
 
-    def _on_token_usage(self, input_tokens: int, output_tokens: int, total_tokens: int):
-        self.lbl_token_usage.setText(f"토큰 사용량 · 입력 {input_tokens:,} · 출력 {output_tokens:,} · 합계 {total_tokens:,}")
+    def _on_token_usage(self, input_tokens: int, output_tokens: int, total_tokens: int, requests: int = 0):
+        pass
 
     def _on_progress(self, current: int, total: int):
         if total > 0:
             self.progress_bar.setRange(0, total)
             self.progress_bar.setValue(min(max(0, current), total))
 
+    def shutdown_live_progress(self):
+        if getattr(self, "worker", None) is not None:
+            try:
+                self.worker.cancel()
+            except Exception:
+                pass
+            self._cleanup_worker()
+        dlg = getattr(self, "_live_dlg", None)
+        if dlg is not None:
+            try:
+                dlg.force_close()
+            except Exception:
+                pass
+            self._live_dlg = None
+
     def _cleanup_worker(self):
         w = getattr(self, "worker", None)
         if w is not None:
+            self._bg_workers.add(w)
+            def _release(worker=w):
+                self._bg_workers.discard(worker)
+                try:
+                    worker.deleteLater()
+                except RuntimeError:
+                    pass
             try:
-                w.wait(500)
-                w.deleteLater()
+                if w.isFinished():
+                    _release()
+                else:
+                    w.finished.connect(_release)
             except RuntimeError:
-                pass
+                self._bg_workers.discard(w)
             self.worker = None
         self.btn_action.setEnabled(True)
         if hasattr(self, "btn_epub_only"):
             self.btn_epub_only.setEnabled(True)
 
     def _on_finished(self, msg: str):
+        if getattr(self, "_live_dlg", None) is not None:
+            self._live_dlg.set_running(False)
+            self._live_dlg.set_stage("완료")
         self._cleanup_worker()
         self._set_button_running(False)
         self.progress_bar.setValue(self.progress_bar.maximum())
         self.progress_bar.setFormat("완료 · %p%")
-        self.log_box.appendPlainText(msg)
-        self._schedule_backup_status_check()
+        if getattr(self, "_live_dlg", None) is not None:
+            self._live_dlg.append_log(msg)
+        self._update_backup_status()
         QMessageBox.information(self, "완료", msg)
 
     def _on_failed(self, err: str):
+        if getattr(self, "_live_dlg", None) is not None:
+            self._live_dlg.set_running(False)
+            self._live_dlg.set_stage("오류 중단")
         self._cleanup_worker()
         self._set_button_running(False)
         self.progress_bar.setValue(0)
         self.progress_bar.setFormat("오류 중단")
-        self.log_box.appendPlainText(f"[오류] {err}")
-        self._schedule_backup_status_check()
+        if getattr(self, "_live_dlg", None) is not None:
+            self._live_dlg.append_log(f"[오류] {err}")
+        self._update_backup_status()
         QMessageBox.critical(self, "오류", err)
