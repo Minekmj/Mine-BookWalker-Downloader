@@ -4,13 +4,16 @@ import re
 import shutil
 from typing import Dict, List
 
-from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPropertyAnimation, Qt
-from PySide6.QtGui import QColor, QFont, QPixmap, QTextCharFormat, QTextCursor, QTransform
+from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPointF, QPropertyAnimation, QRectF, Qt
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap, QTextCharFormat, QTextCursor, QTransform
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QDialog,
     QFrame,
+    QGraphicsPixmapItem,
+    QGraphicsScene,
+    QGraphicsView,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -91,8 +94,198 @@ def _clean_reason_line(line: str) -> str:
     return txt.strip()
 
 
+class _ZoomableImageView(QGraphicsView):
+    def __init__(self, parent=None, on_zoom_changed=None):
+        super().__init__(parent)
+        self._scene = QGraphicsScene(self)
+        self.setScene(self._scene)
+        self._pix_item = QGraphicsPixmapItem()
+        self._scene.addItem(self._pix_item)
+        self._zoom = 1.0
+        self._fitted = True
+        self._on_zoom_changed = on_zoom_changed
+        self.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+        self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+
+    def set_pixmap(self, pm: QPixmap):
+        self._pix_item.setPixmap(pm)
+        self._scene.setSceneRect(self._pix_item.boundingRect())
+        self.fit_to_view()
+
+    def fit_to_view(self):
+        if self._pix_item.pixmap().isNull():
+            return
+        self._fitted = True
+        self.resetTransform()
+        self.fitInView(self._pix_item, Qt.AspectRatioMode.KeepAspectRatio)
+        self._zoom = self.transform().m11()
+        self._notify_zoom()
+
+    def reset_actual_size(self):
+        if self._pix_item.pixmap().isNull():
+            return
+        self._fitted = False
+        self.resetTransform()
+        self._zoom = 1.0
+        self._notify_zoom()
+
+    def zoom_by(self, factor: float):
+        if self._pix_item.pixmap().isNull():
+            return
+        new_zoom = self._zoom * factor
+        if factor < 1.0 and new_zoom < 0.02:
+            return
+        if factor > 1.0 and new_zoom > 10.0:
+            return
+        self._fitted = False
+        self.scale(factor, factor)
+        self._zoom = self.transform().m11()
+        self._notify_zoom()
+
+    def _notify_zoom(self):
+        if self._on_zoom_changed:
+            self._on_zoom_changed(self._zoom)
+
+    def wheelEvent(self, event):
+        if self._pix_item.pixmap().isNull():
+            super().wheelEvent(event)
+            return
+        delta = event.angleDelta().y()
+        if delta > 0:
+            self.zoom_by(1.15)
+        elif delta < 0:
+            self.zoom_by(1.0 / 1.15)
+        event.accept()
+
+    def mouseDoubleClickEvent(self, event):
+        self.fit_to_view()
+        event.accept()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._fitted and not self._pix_item.pixmap().isNull():
+            self.fit_to_view()
+
+
+class _DiffTextEdit(QPlainTextEdit):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._box_ranges = []
+        self._on_scroll_cb = None
+        self.verticalScrollBar().valueChanged.connect(self._handle_scroll)
+        self.horizontalScrollBar().valueChanged.connect(self._handle_scroll)
+
+    def _handle_scroll(self, *_):
+        self.viewport().update()
+        if self._on_scroll_cb:
+            self._on_scroll_cb()
+
+    def set_box_ranges(self, ranges):
+        self._box_ranges = list(ranges or [])
+        self.viewport().update()
+
+    def line_y_center_in(self, line_no_1based: int, target_widget):
+        doc = self.document()
+        blk = doc.findBlockByNumber(max(0, line_no_1based - 1))
+        if not blk.isValid():
+            return None
+        cur = QTextCursor(blk)
+        r = self.cursorRect(cur)
+        pt = self.viewport().mapTo(target_widget, r.center())
+        return QPointF(pt)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self._box_ranges:
+            return
+        painter = QPainter(self.viewport())
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        doc = self.document()
+        vp_rect = self.viewport().rect()
+        offset = self.contentOffset()
+        for start_p, end_p, color in self._box_ranges:
+            if start_p >= end_p:
+                continue
+            painter.setPen(QPen(color, 1.8))
+            
+            segments = []
+            blk = doc.findBlock(start_p)
+            while blk.isValid() and blk.position() < end_p:
+                b_start = blk.position()
+                b_len = blk.length()
+                layout = blk.layout()
+                if layout is None:
+                    blk = blk.next()
+                    continue
+                b_pos = self.blockBoundingGeometry(blk).translated(offset).topLeft()
+                local_s = max(0, start_p - b_start)
+                local_e = min(max(0, b_len - 1), end_p - b_start)
+                for li in range(layout.lineCount()):
+                    tl = layout.lineAt(li)
+                    tl_s = tl.textStart()
+                    tl_e = tl_s + tl.textLength()
+                    seg_s = max(local_s, tl_s)
+                    seg_e = min(local_e, tl_e)
+                    if seg_s < seg_e or (local_s == tl_s and tl.textLength() == 0 and start_p <= b_start < end_p):
+                        x1 = b_pos.x() + tl.cursorToX(seg_s)[0]
+                        x2 = b_pos.x() + tl.cursorToX(seg_e)[0]
+                        y1 = b_pos.y() + tl.y() + 1
+                        y2 = b_pos.y() + tl.y() + tl.height() - 1
+                        if y2 >= 0 and y1 <= vp_rect.height():
+                            segments.append((x1, y1, max(x1 + 4, x2), y2))
+                blk = blk.next()
+            n_seg = len(segments)
+            for idx_s, (x1, y1, x2, y2) in enumerate(segments):
+                painter.drawLine(QPointF(x1, y1), QPointF(x2, y1))
+                painter.drawLine(QPointF(x1, y2), QPointF(x2, y2))
+                if idx_s == 0:
+                    painter.drawLine(QPointF(x1, y1), QPointF(x1, y2))
+                if idx_s == n_seg - 1:
+                    painter.drawLine(QPointF(x2, y1), QPointF(x2, y2))
+        painter.end()
+
+
+class _ConnectorOverlay(QWidget):
+    def __init__(self, parent, edit_old: _DiffTextEdit, edit_new: _DiffTextEdit):
+        super().__init__(parent)
+        self.edit_old = edit_old
+        self.edit_new = edit_new
+        self._pairs = []
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+
+    def set_pairs(self, pairs):
+        self._pairs = list(pairs or [])
+        self.update()
+
+    def paintEvent(self, event):
+        if not self._pairs or not self.edit_old.isVisible() or not self.edit_new.isVisible():
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(QPen(QColor("#3b82f6"), 2.0))
+        old_right = self.edit_old.viewport().mapTo(self, self.edit_old.viewport().rect().topRight()).x()
+        new_left = self.edit_new.viewport().mapTo(self, self.edit_new.viewport().rect().topLeft()).x()
+        for l_old, l_new in self._pairs:
+            p1 = self.edit_old.line_y_center_in(l_old, self)
+            p2 = self.edit_new.line_y_center_in(l_new, self)
+            if p1 is None or p2 is None:
+                continue
+            start_pt = QPointF(old_right, p1.y())
+            end_pt = QPointF(new_left, p2.y())
+            painter.drawLine(start_pt, end_pt)
+            painter.drawEllipse(start_pt, 3.0, 3.0)
+            painter.drawEllipse(end_pt, 3.0, 3.0)
+        painter.end()
+
+
 class _PageCompareDialog(QDialog):
-    def __init__(self, page_no: int, image_path: str, initial_text: str, current_text: str, logs: List[str], parent=None):
+    def __init__(self, page_no: int, image_path: str, initial_text: str, current_text: str, logs: List[str], parent=None, commands: List = None):
         super().__init__(parent)
         self.setWindowTitle(f"페이지 {page_no} 비교")
         self.resize(1200, 760)
@@ -121,24 +314,58 @@ class _PageCompareDialog(QDialog):
         img_box = QGroupBox("페이지 이미지")
         img_lay = QVBoxLayout(img_box)
         img_lay.setContentsMargins(12, 16, 12, 12)
-        self.img_scroll = QScrollArea()
-        self.img_scroll.setWidgetResizable(True)
-        self.img_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        _SmoothWheelFilter(self.img_scroll, self)
-        self.lbl_img = QLabel()
-        self.lbl_img.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.img_scroll.setWidget(self.lbl_img)
-        img_lay.addWidget(self.img_scroll, 1)
+        img_lay.setSpacing(6)
+        zoom_row = QHBoxLayout()
+        zoom_row.setSpacing(4)
+        btn_style = "padding: 2px 8px;"
+        btn_zoom_out = QPushButton("-")
+        btn_zoom_out.setFixedSize(28, 24)
+        btn_zoom_out.setStyleSheet(btn_style)
+        btn_zoom_in = QPushButton("+")
+        btn_zoom_in.setFixedSize(28, 24)
+        btn_zoom_in.setStyleSheet(btn_style)
+        btn_zoom_100 = QPushButton("100%")
+        btn_zoom_100.setFixedHeight(24)
+        btn_zoom_100.setStyleSheet(btn_style)
+        btn_zoom_fit = QPushButton("맞춤")
+        btn_zoom_fit.setFixedHeight(24)
+        btn_zoom_fit.setStyleSheet(btn_style)
+        self.lbl_zoom = QLabel("100%")
+        self.lbl_zoom.setMinimumWidth(42)
+        zoom_row.addWidget(btn_zoom_out)
+        zoom_row.addWidget(btn_zoom_in)
+        zoom_row.addWidget(btn_zoom_100)
+        zoom_row.addWidget(btn_zoom_fit)
+        zoom_row.addWidget(self.lbl_zoom)
+        zoom_row.addStretch()
+        img_lay.addLayout(zoom_row)
+
+        self.img_view = _ZoomableImageView(
+            self,
+            on_zoom_changed=lambda z: self.lbl_zoom.setText(f"{int(round(z * 100))}%"),
+        )
+        self.lbl_img_err = QLabel("이미지를 불러올 수 없습니다.")
+        self.lbl_img_err.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_img_err.hide()
+        btn_zoom_out.clicked.connect(lambda: self.img_view.zoom_by(1.0 / 1.2))
+        btn_zoom_in.clicked.connect(lambda: self.img_view.zoom_by(1.2))
+        btn_zoom_100.clicked.connect(self.img_view.reset_actual_size)
+        btn_zoom_fit.clicked.connect(self.img_view.fit_to_view)
+        img_lay.addWidget(self.img_view, 1)
+        img_lay.addWidget(self.lbl_img_err, 1)
         self._render_image()
 
         old_text = (initial_text or "").replace("\r\n", "\n")
         new_text = (current_text or "").replace("\r\n", "\n")
 
-        old_box = QGroupBox("초기 OCR 텍스트 (삭제 빨간색)")
+        self._logs = list(logs or [])
+        self._commands = list(commands or [])
+        self._splitter = splitter
+        old_box = QGroupBox("초기 OCR 텍스트")
         old_lay = QVBoxLayout(old_box)
         old_lay.setContentsMargins(12, 16, 12, 12)
         self.old_stack = QStackedWidget()
-        self.edit_old = QPlainTextEdit(old_text or "(없음)")
+        self.edit_old = _DiffTextEdit(old_text or "(없음)")
         self.edit_old.setReadOnly(True)
         _SmoothWheelFilter(self.edit_old, self)
         self.vert_old = VerticalTextView()
@@ -146,11 +373,11 @@ class _PageCompareDialog(QDialog):
         self.old_stack.addWidget(self.vert_old)
         old_lay.addWidget(self.old_stack)
 
-        new_box = QGroupBox("현재(수정 후) 텍스트 (추가 노란색)")
+        new_box = QGroupBox("현재(수정 후) 텍스트")
         new_lay = QVBoxLayout(new_box)
         new_lay.setContentsMargins(12, 16, 12, 12)
         self.new_stack = QStackedWidget()
-        self.edit_new = QPlainTextEdit(new_text or "(없음)")
+        self.edit_new = _DiffTextEdit(new_text or "(없음)")
         self.edit_new.setReadOnly(True)
         _SmoothWheelFilter(self.edit_new, self)
         self.vert_new = VerticalTextView()
@@ -158,15 +385,21 @@ class _PageCompareDialog(QDialog):
         self.new_stack.addWidget(self.vert_new)
         new_lay.addWidget(self.new_stack)
 
-        if old_text and new_text:
-            self._apply_diff_highlights(old_text, new_text)
-
         splitter.addWidget(img_box)
         splitter.addWidget(old_box)
         splitter.addWidget(new_box)
         splitter.setStretchFactor(0, 1)
         splitter.setStretchFactor(1, 1)
         splitter.setStretchFactor(2, 1)
+        splitter.setSizes([380, 410, 410])
+
+        self._connector = _ConnectorOverlay(self, self.edit_old, self.edit_new)
+        self.edit_old._on_scroll_cb = self._connector.update
+        self.edit_new._on_scroll_cb = self._connector.update
+        splitter.splitterMoved.connect(lambda *_: self._connector.update())
+
+        if old_text and new_text:
+            self._apply_diff_highlights(old_text, new_text)
 
         if logs:
             log_box = QGroupBox("변경 / 오류 로그")
@@ -189,11 +422,26 @@ class _PageCompareDialog(QDialog):
             if not pm.isNull():
                 if self.chk_rotate_ccw.isChecked():
                     pm = pm.transformed(QTransform().rotate(-90), Qt.TransformationMode.SmoothTransformation)
-                self.lbl_img.setPixmap(
-                    pm.scaled(360, 560, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-                )
+                self.lbl_img_err.hide()
+                self.img_view.show()
+                self.img_view.set_pixmap(pm)
                 return
-        self.lbl_img.setText("이미지를 불러올 수 없습니다.")
+        self.img_view.hide()
+        self.lbl_img_err.show()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "_connector"):
+            self._connector.setGeometry(self._connector.parentWidget().rect())
+            self._connector.raise_()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if hasattr(self, "img_view") and self.img_view.isVisible() and self.img_view._fitted:
+            self.img_view.fit_to_view()
+        if hasattr(self, "_connector"):
+            self._connector.setGeometry(self._connector.parentWidget().rect())
+            self._connector.raise_()
 
     def _toggle_vertical_text(self, checked: bool):
         if checked:
@@ -204,17 +452,25 @@ class _PageCompareDialog(QDialog):
             self.vert_new.set_text(new_t, self._new_highlights)
             self.old_stack.setCurrentWidget(self.vert_old)
             self.new_stack.setCurrentWidget(self.vert_new)
+            if hasattr(self, "_connector"):
+                self._connector.hide()
         else:
             self.old_stack.setCurrentWidget(self.edit_old)
             self.new_stack.setCurrentWidget(self.edit_new)
+            if hasattr(self, "_connector"):
+                self._connector.show()
+                self._connector.update()
 
     def _apply_diff_highlights(self, old_text: str, new_text: str):
-        del_fg, del_bg = QColor("#b91c1c"), QColor("#fee2e2")
-        add_fg, add_bg = QColor("#92400e"), QColor("#fef08a")
+        del_fg, del_bg = QColor("#f87171"), QColor(239, 68, 68, 45)
+        add_fg, add_bg = QColor("#86efac"), QColor(34, 197, 94, 70)
+        rep_fg, rep_bg = QColor("#fde047"), QColor(250, 204, 21, 35)
+        chg_fg, chg_bg = QColor("#93c5fd"), QColor(59, 130, 246, 65)
 
         del_fmt = QTextCharFormat()
         del_fmt.setForeground(del_fg)
         del_fmt.setBackground(del_bg)
+        del_fmt.setFontStrikeOut(True)
         del_fmt.setFontWeight(QFont.Weight.Bold)
 
         add_fmt = QTextCharFormat()
@@ -222,35 +478,119 @@ class _PageCompareDialog(QDialog):
         add_fmt.setBackground(add_bg)
         add_fmt.setFontWeight(QFont.Weight.Bold)
 
+        rep_fmt = QTextCharFormat()
+        rep_fmt.setForeground(rep_fg)
+        rep_fmt.setBackground(rep_bg)
+        rep_fmt.setFontWeight(QFont.Weight.Bold)
+
+        chg_fmt = QTextCharFormat()
+        chg_fmt.setForeground(chg_fg)
+        chg_fmt.setBackground(chg_bg)
+        chg_fmt.setFontWeight(QFont.Weight.Bold)
+
         old_selections = []
         new_selections = []
+        old_boxes = []
+        new_boxes = []
+        change_pairs = []
         self._old_highlights = []
         self._new_highlights = []
-        matcher = SequenceMatcher(None, old_text, new_text, autojunk=False)
-        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-            if tag == "equal":
-                continue
-            if tag in ("delete", "replace") and i2 > i1:
-                self._old_highlights.append((i1, i2, del_fg, del_bg))
-                cur_old = self.edit_old.textCursor()
-                cur_old.setPosition(i1)
-                cur_old.setPosition(i2, QTextCursor.MoveMode.KeepAnchor)
-                sel_old = QTextEdit.ExtraSelection()
-                sel_old.cursor = cur_old
-                sel_old.format = del_fmt
-                old_selections.append(sel_old)
-            if tag in ("insert", "replace") and j2 > j1:
-                self._new_highlights.append((j1, j2, add_fg, add_bg))
-                cur_new = self.edit_new.textCursor()
-                cur_new.setPosition(j1)
-                cur_new.setPosition(j2, QTextCursor.MoveMode.KeepAnchor)
-                sel_new = QTextEdit.ExtraSelection()
-                sel_new.cursor = cur_new
-                sel_new.format = add_fmt
-                new_selections.append(sel_new)
+
+        def _add_sel(editor, selections, hl_list, s_pos, e_pos, fmt, fg, bg):
+            if s_pos < 0 or e_pos <= s_pos:
+                return
+            sel = QTextEdit.ExtraSelection()
+            cur = QTextCursor(editor.document())
+            cur.setPosition(s_pos)
+            cur.setPosition(e_pos, QTextCursor.MoveMode.KeepAnchor)
+            sel.cursor = cur
+            sel.format = fmt
+            selections.append(sel)
+            hl_list.append((s_pos, e_pos, fg, bg))
+
+        def _line_no_from_id(lid: str) -> int:
+            m_id = re.fullmatch(r"id(\d+)", str(lid or "").strip(), re.IGNORECASE)
+            return int(m_id.group(1)) if m_id else 0
+
+        old_lines = old_text.split("\n")
+        new_lines = new_text.split("\n")
+        cmds = list(getattr(self, "_commands", []) or [])
+
+        if cmds:
+            for act in cmds:
+                if not isinstance(act, (list, tuple)) or not act:
+                    continue
+                kind = act[0]
+                if kind == "replace" and len(act) >= 3:
+                    a_s, b_s = str(act[1]), str(act[2])
+                    p_old = old_text.find(a_s)
+                    p_new = new_text.find(b_s)
+                    if p_old >= 0:
+                        _add_sel(self.edit_old, old_selections, self._old_highlights, p_old, p_old + len(a_s), rep_fmt, rep_fg, rep_bg)
+                        old_boxes.append((p_old, p_old + len(a_s), QColor("#facc15")))
+                    if p_new >= 0:
+                        _add_sel(self.edit_new, new_selections, self._new_highlights, p_new, p_new + len(b_s), rep_fmt, rep_fg, rep_bg)
+                        new_boxes.append((p_new, p_new + len(b_s), QColor("#facc15")))
+                elif kind in ("plus_up", "plus_down") and len(act) >= 2:
+                    b_s = str(act[1])
+                    p_new = new_text.find(b_s)
+                    if p_new >= 0:
+                        _add_sel(self.edit_new, new_selections, self._new_highlights, p_new, p_new + len(b_s), add_fmt, add_fg, add_bg)
+                elif kind in ("plus_center", "plus_center_up") and len(act) >= 3:
+                    b_s = str(act[2])
+                    p_new = new_text.find(b_s)
+                    if p_new >= 0:
+                        _add_sel(self.edit_new, new_selections, self._new_highlights, p_new, p_new + len(b_s), add_fmt, add_fg, add_bg)
+                elif kind == "minus" and len(act) >= 3:
+                    del_s = str(act[2])
+                    p_old = old_text.find(del_s)
+                    if p_old >= 0:
+                        _add_sel(self.edit_old, old_selections, self._old_highlights, p_old, p_old + len(del_s), del_fmt, del_fg, del_bg)
+                elif kind == "change" and len(act) >= 3:
+                    l1 = _line_no_from_id(act[1])
+                    l2 = _line_no_from_id(act[2])
+                    if l1 > 0 and l2 > 0:
+                        change_pairs.append((l1, l2))
+                        change_pairs.append((l2, l1))
+        else:
+            orig_del_fg, orig_del_bg = QColor("#b91c1c"), QColor("#fee2e2")
+            orig_add_fg, orig_add_bg = QColor("#92400e"), QColor("#fef08a")
+
+            orig_del_fmt = QTextCharFormat()
+            orig_del_fmt.setForeground(orig_del_fg)
+            orig_del_fmt.setBackground(orig_del_bg)
+            orig_del_fmt.setFontWeight(QFont.Weight.Bold)
+
+            orig_add_fmt = QTextCharFormat()
+            orig_add_fmt.setForeground(orig_add_fg)
+            orig_add_fmt.setBackground(orig_add_bg)
+            orig_add_fmt.setFontWeight(QFont.Weight.Bold)
+
+            matcher = SequenceMatcher(None, old_text, new_text, autojunk=False)
+            for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+                if tag == "equal":
+                    continue
+                if tag in ("delete", "replace") and i2 > i1:
+                    _add_sel(self.edit_old, old_selections, self._old_highlights, i1, i2, orig_del_fmt, orig_del_fg, orig_del_bg)
+                if tag in ("insert", "replace") and j2 > j1:
+                    _add_sel(self.edit_new, new_selections, self._new_highlights, j1, j2, orig_add_fmt, orig_add_fg, orig_add_bg)
+
+        for l_old, l_new in change_pairs:
+            if 1 <= l_old <= len(old_lines):
+                s_o = sum(len(x) + 1 for x in old_lines[:l_old - 1])
+                e_o = s_o + len(old_lines[l_old - 1])
+                _add_sel(self.edit_old, old_selections, self._old_highlights, s_o, e_o, chg_fmt, chg_fg, chg_bg)
+            if 1 <= l_new <= len(new_lines):
+                s_n = sum(len(x) + 1 for x in new_lines[:l_new - 1])
+                e_n = s_n + len(new_lines[l_new - 1])
+                _add_sel(self.edit_new, new_selections, self._new_highlights, s_n, e_n, chg_fmt, chg_fg, chg_bg)
 
         self.edit_old.setExtraSelections(old_selections)
         self.edit_new.setExtraSelections(new_selections)
+        self.edit_old.set_box_ranges(old_boxes)
+        self.edit_new.set_box_ranges(new_boxes)
+        if hasattr(self, "_connector"):
+            self._connector.set_pairs(change_pairs)
 
 
 class _PageLogDialog(QDialog):
@@ -279,6 +619,7 @@ class _PageCardWidget(QFrame):
         self.initial_text = ""
         self.current_text = ""
         self.logs: List[str] = []
+        self.commands: List = []
         self._visible_logs: List[str] = []
 
         self.setObjectName("pageCard")
@@ -317,6 +658,9 @@ class _PageCardWidget(QFrame):
         self.btn_log = QPushButton("로그 보기")
         self.btn_log.setFixedWidth(84)
         self.btn_log.clicked.connect(self._open_log)
+        
+        self.btn_log.hide()
+        
         right_col.addWidget(self.btn_compare)
         right_col.addWidget(self.btn_log)
 
@@ -377,7 +721,7 @@ class _PageCardWidget(QFrame):
             self.lbl_changelog.setVisible(False)
 
     def _open_compare(self):
-        dlg = _PageCompareDialog(self.page_no, self.image_path, self.initial_text, self.current_text, self.logs, self)
+        dlg = _PageCompareDialog(self.page_no, self.image_path, self.initial_text, self.current_text, self.logs, self, commands=self.commands)
         dlg.exec()
 
     def _open_log(self):
@@ -560,6 +904,11 @@ class LiveProgressDialog(QDialog):
                     self.toc_list.addItem(f"  - [{clean}]")
         self.tabs.setTabText(1, f"목차 ({title_count})")
         return self.toc_list.count() > 0
+
+    def add_page_commands(self, page_no: int, cmds: list):
+        card = self._cards.get(int(page_no))
+        if card is not None and cmds:
+            card.commands.extend(cmds)
 
     def update_page_status(self, page_no: int, status: str, log_line: str, current_text: str):
         card = self._cards.get(int(page_no))

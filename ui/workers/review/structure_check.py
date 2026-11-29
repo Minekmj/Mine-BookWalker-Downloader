@@ -49,18 +49,23 @@ class StructureCheckWorkerMixin:
             if cancelled:
                 return
         if toc_enabled:
-            ordered, chapters = self._fix_misclassified_toc_pages(ordered, chapters, epub_path, backup_dir, design)
-            entries[:] = ordered
-            ordered, chapters = self._reconcile_toc_headings(transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design)
-            if not self._cancelled:
-                ordered, chapters = self._unify_dividers_and_scene_breaks(transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design)
-            entries[:] = ordered
-            if self._cancelled:
-                return
+            
             ordered, chapters = self._fix_misclassified_toc_pages(ordered, chapters, epub_path, backup_dir, design)
             entries[:] = ordered
             ordered, chapters = self._recover_missing_toc_chapters(transcriber, ordered, chapters, epub_path, part_meta_by_page, original_loader, backup_dir, design)
+            ordered, chapters = self._fix_misclassified_toc_pages(ordered, chapters, epub_path, backup_dir, design)
+            entries[:] = ordered
+            if self._cancelled:
+                return
+            
+            ordered, chapters = self._reconcile_toc_headings(transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design)
             ordered, chapters = self._cleanup_duplicate_or_inverted_chapters(ordered, chapters, epub_path, backup_dir, design)
+            entries[:] = ordered
+            if self._cancelled:
+                return
+            
+        if (self.opts.gemini_review_toc or self.opts.gemini_review_headings) and not self._cancelled:
+            ordered, chapters = self._unify_dividers_and_scene_breaks(transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design)
             entries[:] = ordered
             if self._cancelled:
                 return
@@ -177,7 +182,7 @@ class StructureCheckWorkerMixin:
             issues = audit_res.get("issues", []) if isinstance(audit_res, dict) else list(audit_res or [])
             fixes = audit_res.get("fixes", {}) if isinstance(audit_res, dict) else {}
             page_fix_logs = {}
-            struct_applied = self._apply_structure_fixes(ordered, fixes, page_logs=page_fix_logs)
+            struct_applied = self._apply_structure_fixes(ordered, fixes, page_logs=page_fix_logs, duplicate_fingerprints=duplicate_fingerprints)
             if struct_applied > 0:
                 by_p_sc = {int(e.get("page_no", 0)): e for e in ordered if e.get("type") == "text"}
                 for p_sc, msgs_sc in sorted(page_fix_logs.items()):
@@ -202,7 +207,7 @@ class StructureCheckWorkerMixin:
             self.log.emit(f"[로컬 검사] {issue}")
         self.log.emit("최종 검수 완료: 적용 가능한 본문 수정은 OCR 백업과 EPUB에 반영됨")
 
-    def _apply_structure_fixes(self, ordered, fixes: dict, page_logs: dict = None) -> int:
+    def _apply_structure_fixes(self, ordered, fixes: dict, page_logs: dict = None, duplicate_fingerprints=None) -> int:
         struct_applied = 0
         if page_logs is None:
             page_logs = {}
@@ -217,7 +222,7 @@ class StructureCheckWorkerMixin:
             if ent and ent.get("type") == "text":
                 paras = _ordered_paragraphs(ent.get("paragraphs", []))
                 for pr in paras:
-                    if pr.is_heading and (not t_txt or _plain_key(pr.plain_text) == t_txt):
+                    if (pr.is_heading or pr.is_toc_candidate or pr.is_bic_candidate) and (not t_txt or _plain_key(pr.plain_text) == t_txt):
                         old_tg = self._paragraphs_to_editable_text([pr])
                         pr.is_heading = to_sec
                         pr.heading_level = 2 if to_sec else 0
@@ -256,7 +261,7 @@ class StructureCheckWorkerMixin:
                         break
                 ent["paragraphs"] = paras
         drop_pages = set()
-        dup_fp_pages = {p for pair in duplicate_fingerprints for p in pair} if "duplicate_fingerprints" in locals() else set()
+        dup_fp_pages = {p for pair in (duplicate_fingerprints or []) for p in pair}
         for rm in fixes.get("remove_duplicate_pages", []) or []:
             if not isinstance(rm, dict):
                 continue

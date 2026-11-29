@@ -144,119 +144,127 @@ class TocReconcileWorkerMixin:
             return ordered, chapters
 
         current_chapters = [{"order": idx, "title": ch.title} for idx, ch in enumerate(chapters, start=1) if ch.title]
-        self.progress_stage.emit("5/5 <title>·<bic> 문맥 판별 및 상호 교정")
-        self.progress.emit(0, 2)
+        total_chunks = max(1, (len(candidates) + 49) // 50)
+        self.progress_stage.emit(f"5/5 <title>·<bic> 문맥 판별 및 상호 교정 (0/{total_chunks})")
+        self.progress.emit(0, total_chunks)
         self.log.emit(f"Gemini 목차·구분자 문맥 검수: <title> {title_count}개 · <bic> {bic_count}개 · 전체 후보 {len(candidates)}개 · 인쇄 목차 {len(printed_toc)}개")
+
+        by_page = {int(entry.get("page_no", 0)): entry for entry in ordered if entry.get("type") == "text"}
+        applied = 0
+        page_logs = {}
+
+        def _apply_chunk_changes(chunk_res: dict):
+            nonlocal applied
+            promotions = chunk_res.get("promotions", []) if isinstance(chunk_res, dict) else []
+            demotions = chunk_res.get("demotions", []) if isinstance(chunk_res, dict) else []
+            chunk_changed = set()
+            for item in promotions:
+                page_no = item["page_no"]
+                para_index = item["para_index"]
+                title = item["chapter_title"]
+                level = max(1, min(2, int(item.get("heading_level", 1) or 1)))
+                entry = by_page.get(page_no)
+                if not entry:
+                    continue
+                paragraphs = _ordered_paragraphs(entry.get("paragraphs", []))
+                if not (0 <= para_index < len(paragraphs)):
+                    continue
+                target_p = paragraphs[para_index]
+                cur_plain_pre = _clean_ruby(target_p.plain_text).strip()
+                if not target_p.is_heading and not target_p.is_toc_candidate and not target_p.is_bic_candidate:
+                    cur_k = _plain_key(cur_plain_pre)
+                    tit_k = _plain_key(title)
+                    if len(cur_plain_pre) > 35 and tit_k and tit_k not in cur_k and cur_k not in tit_k:
+                        continue
+                old_tagged = self._paragraphs_to_editable_text([target_p])
+                was_title = target_p.is_toc_candidate
+                was_bic = target_p.is_bic_candidate
+                target_p.is_toc_entry = False
+                target_p.is_scene_break = False
+                target_p.is_heading = True
+                target_p.heading_level = level
+                target_p.block_type = "chapter_heading" if level == 1 else "divider"
+                target_p.is_toc_candidate = level == 1
+                target_p.is_bic_candidate = level == 2
+                entry["paragraphs"] = paragraphs
+                cur_plain = _clean_ruby(target_p.plain_text).strip()
+                if level == 1 and title and cur_plain != title:
+                    target_p.spans = [TextSpan(title, target_p.is_all_bold)]
+                elif level == 2 and title and cur_plain != title and len(title) <= 40:
+                    target_p.spans = [TextSpan(title, target_p.is_all_bold)]
+                new_tagged = self._paragraphs_to_editable_text([target_p])
+                if new_tagged == old_tagged:
+                    continue
+                applied += 1
+                chunk_changed.add(page_no)
+                if level == 1 and was_bic:
+                    kind = "구분자→목차 교정"
+                elif level == 2 and was_title:
+                    kind = "목차→구분자 교정"
+                else:
+                    kind = "장 제목(title)" if level == 1 else "구분자(bic)"
+                msg_ch = f"[목차·구분자 반영 · {kind}] '{old_tagged}' → '{new_tagged}'로 변경했습니다."
+                page_logs.setdefault(page_no, []).append(msg_ch)
+                self.log.emit(f"[목차·구분자 반영 · {kind}] p{page_no}: '{old_tagged}' → '{new_tagged}'" + (f" ({item['reason']})" if item.get("reason") else ""))
+
+            for item in demotions:
+                page_no = item["page_no"]
+                para_index = item["para_index"]
+                entry = by_page.get(page_no)
+                if not entry:
+                    continue
+                paragraphs = _ordered_paragraphs(entry.get("paragraphs", []))
+                if not (0 <= para_index < len(paragraphs)):
+                    continue
+                target_p = paragraphs[para_index]
+                if target_p.is_heading or target_p.is_toc_candidate or target_p.is_bic_candidate or target_p.block_type in ("chapter_heading", "section_heading", "divider"):
+                    old_tagged = self._paragraphs_to_editable_text([target_p])
+                    target_p.is_heading = False
+                    target_p.heading_level = 0
+                    target_p.block_type = "paragraph"
+                    target_p.is_toc_candidate = False
+                    target_p.is_bic_candidate = False
+                    target_p.is_scene_break = False
+                    new_tagged = self._paragraphs_to_editable_text([target_p])
+                    applied += 1
+                    chunk_changed.add(page_no)
+                    msg_dm = f"[제목·구분자 제외 반영] '{old_tagged}' → '{new_tagged}'로 변경했습니다."
+                    page_logs.setdefault(page_no, []).append(msg_dm)
+                    self.log.emit(f"[제목·구분자 제외 반영] p{page_no}: '{old_tagged}' → '{new_tagged}'" + (f" ({item['reason']})" if item.get("reason") else ""))
+
+            for p_ch in sorted(chunk_changed):
+                ent_ch = by_page.get(p_ch)
+                if ent_ch and ent_ch.get("type") == "text":
+                    self.page_status.emit(p_ch, "성공", "\n".join(page_logs.get(p_ch, [f"[목차·구분자 반영] p{p_ch}"])), self._paragraphs_to_editable_text(ent_ch.get("paragraphs", [])))
+
+        def on_toc_progress(done: int, total_c: int):
+            self.progress_stage.emit(f"5/5 <title>·<bic> 문맥 판별 및 상호 교정 ({done}/{total_c})")
+            self.progress.emit(done, total_c)
+            self._emit_token_usage(transcriber)
+
         try:
-            res = transcriber.reconcile_chapters_and_toc(
+            transcriber.reconcile_chapters_and_toc(
                 printed_toc,
                 current_chapters,
                 candidates,
                 toc_images=toc_images,
                 cancelled_fn=lambda: self._cancelled,
+                progress_cb=on_toc_progress,
+                on_chunk_done=_apply_chunk_changes,
                 log_cb=self._log_and_track,
             )
             self._emit_token_usage(transcriber)
         except Exception as exc:
             self.log.emit(f"[목차·구분자 재구성 검수 실패] {exc}")
-            self.progress.emit(2, 2)
+            self.progress.emit(total_chunks, total_chunks)
             return ordered, chapters
-        self.progress.emit(1, 2)
-
-        promotions = res.get("promotions", []) if isinstance(res, dict) else []
-        demotions = res.get("demotions", []) if isinstance(res, dict) else []
-        if not promotions and not demotions:
-            self.progress.emit(2, 2)
-            return ordered, chapters
-
-        by_page = {int(entry.get("page_no", 0)): entry for entry in ordered if entry.get("type") == "text"}
-        applied = 0
-        changed_pages = set()
-        page_logs = {}
-        for item in promotions:
-            page_no = item["page_no"]
-            para_index = item["para_index"]
-            title = item["chapter_title"]
-            level = max(1, min(2, int(item.get("heading_level", 1) or 1)))
-            entry = by_page.get(page_no)
-            if not entry:
-                continue
-            paragraphs = _ordered_paragraphs(entry.get("paragraphs", []))
-            if not (0 <= para_index < len(paragraphs)):
-                continue
-            target_p = paragraphs[para_index]
-            cur_plain_pre = _clean_ruby(target_p.plain_text).strip()
-            if not target_p.is_heading and not target_p.is_toc_candidate and not target_p.is_bic_candidate:
-                cur_k = _plain_key(cur_plain_pre)
-                tit_k = _plain_key(title)
-                if len(cur_plain_pre) > 35 and tit_k and tit_k not in cur_k and cur_k not in tit_k:
-                    continue
-            old_tagged = self._paragraphs_to_editable_text([target_p])
-            was_title = target_p.is_toc_candidate
-            was_bic = target_p.is_bic_candidate
-            target_p.is_toc_entry = False
-            target_p.is_scene_break = False
-            target_p.is_heading = True
-            target_p.heading_level = level
-            target_p.block_type = "chapter_heading" if level == 1 else "divider"
-            target_p.is_toc_candidate = level == 1
-            target_p.is_bic_candidate = level == 2
-            entry["paragraphs"] = paragraphs
-            cur_plain = _clean_ruby(target_p.plain_text).strip()
-            if level == 1 and title and cur_plain != title:
-                target_p.spans = [TextSpan(title, target_p.is_all_bold)]
-            elif level == 2 and title and cur_plain != title and len(title) <= 40:
-                target_p.spans = [TextSpan(title, target_p.is_all_bold)]
-            new_tagged = self._paragraphs_to_editable_text([target_p])
-            if new_tagged == old_tagged:
-                continue
-            applied += 1
-            changed_pages.add(page_no)
-            if level == 1 and was_bic:
-                kind = "구분자→목차 교정"
-            elif level == 2 and was_title:
-                kind = "목차→구분자 교정"
-            else:
-                kind = "장 제목(title)" if level == 1 else "구분자(bic)"
-            msg_ch = f"[목차·구분자 반영 · {kind}] '{old_tagged}' → '{new_tagged}'로 변경했습니다."
-            page_logs.setdefault(page_no, []).append(msg_ch)
-            self.log.emit(f"[목차·구분자 반영 · {kind}] p{page_no}: '{old_tagged}' → '{new_tagged}'" + (f" ({item['reason']})" if item.get("reason") else ""))
-
-        for item in demotions:
-            page_no = item["page_no"]
-            para_index = item["para_index"]
-            entry = by_page.get(page_no)
-            if not entry:
-                continue
-            paragraphs = _ordered_paragraphs(entry.get("paragraphs", []))
-            if not (0 <= para_index < len(paragraphs)):
-                continue
-            target_p = paragraphs[para_index]
-            if target_p.is_heading or target_p.is_toc_candidate or target_p.is_bic_candidate:
-                old_tagged = self._paragraphs_to_editable_text([target_p])
-                target_p.is_heading = False
-                target_p.heading_level = 0
-                target_p.block_type = "paragraph"
-                target_p.is_toc_candidate = False
-                target_p.is_bic_candidate = False
-                new_tagged = self._paragraphs_to_editable_text([target_p])
-                applied += 1
-                changed_pages.add(page_no)
-                msg_dm = f"[제목·구분자 제외 반영] '{old_tagged}' → '{new_tagged}'로 변경했습니다."
-                page_logs.setdefault(page_no, []).append(msg_dm)
-                self.log.emit(f"[제목·구분자 제외 반영] p{page_no}: '{old_tagged}' → '{new_tagged}'")
 
         if applied > 0:
-            for p_ch in sorted(changed_pages):
-                ent_ch = by_page.get(p_ch)
-                if ent_ch and ent_ch.get("type") == "text":
-                    self.page_status.emit(p_ch, "성공", "\n".join(page_logs.get(p_ch, [f"[목차·구분자 반영] p{p_ch}"])), self._paragraphs_to_editable_text(ent_ch.get("paragraphs", [])))
             ordered = deduplicate_entries(sorted(ordered, key=lambda entry: int(entry.get("page_no", 0))))
             save_ocr_backup(backup_dir, ordered)
             _, chapters = export_light_novel(DIR_OUT, epub_path.stem, ordered, epub_path, self.opts.save_txt_folder, True, design)
             self.chapters_updated.emit([c.title for c in chapters if c.title])
             self.log.emit(f"목차·구분자 재구성 완료: {applied}건 반영 · 총 {len(chapters)}개 장으로 EPUB 재생성")
-        self.progress.emit(2, 2)
         return ordered, chapters
 
     def _cleanup_duplicate_or_inverted_chapters(self, ordered, chapters, epub_path, backup_dir, design):
@@ -327,77 +335,178 @@ class TocReconcileWorkerMixin:
 
 
     def _unify_dividers_and_scene_breaks(self, transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design):
-        items = []
-        id_map = {}
-        seq = 1
+        flat_all = []
         for entry in ordered:
             if entry.get("type") != "text":
                 continue
             p_no = int(entry.get("page_no", 0))
             paras = _ordered_paragraphs(entry.get("paragraphs", []))
-            for pr in paras:
+            for idx_p, pr in enumerate(paras):
                 t = _clean_ruby(pr.plain_text).strip()
                 if not t:
                     continue
-                if pr.is_scene_break or pr.is_bic_candidate or pr.block_type in {"divider", "scene_break"}:
-                    item_id = f"id{seq}"
-                    seq += 1
-                    kind = "scene_break" if pr.is_scene_break else "bic"
-                    items.append({"id": item_id, "page_no": p_no, "kind": kind, "text": t})
-                    id_map[item_id] = (entry, pr)
-        if len(items) < 2:
+                flat_all.append((entry, p_no, idx_p, pr, t))
+
+        def _get_2_ctx(center_i: int, step_dir: int) -> str:
+            out = []
+            pos = center_i + step_dir
+            while 0 <= pos < len(flat_all) and len(out) < 2:
+                _, _, _, pr_c, t_c = flat_all[pos]
+                if not pr_c.is_scene_break and not pr_c.is_bic_candidate:
+                    out.append(t_c[:120])
+                pos += step_dir
+            if step_dir < 0:
+                out.reverse()
+            return " / ".join(out)
+
+        items = []
+        id_map = {}
+        seq = 1
+        for flat_i, (entry, p_no, idx_p, pr, t) in enumerate(flat_all):
+            if pr.is_scene_break or pr.is_bic_candidate or pr.block_type in {"divider", "scene_break"}:
+                item_id = f"id{seq}"
+                seq += 1
+                kind = "scene_break" if pr.is_scene_break else "bic"
+                items.append({
+                    "id": item_id,
+                    "page_no": p_no,
+                    "kind": kind,
+                    "text": t,
+                    "prev_context": _get_2_ctx(flat_i, -1),
+                    "next_context": _get_2_ctx(flat_i, 1),
+                })
+                id_map[item_id] = (entry, pr)
+        if not items:
             return ordered, chapters
-        import random
-        by_variant = {}
+        self.progress_stage.emit("5/5 구분자·전환기호 판별 및 규격 통일 (0/3)")
+        self.progress.emit(0, 3)
+        by_page_items = {}
         for it in items:
-            by_variant.setdefault(it["text"], []).append(it["page_no"])
-        variant_keys = list(by_variant.keys())
-        picked_keys = random.sample(variant_keys, min(5, len(variant_keys)))
+            by_page_items.setdefault(it["page_no"], []).append(f"{it['id']}={it['text']}")
+        unique_pages = list(by_page_items.keys())
+        if len(unique_pages) > 30:
+            step = len(unique_pages) / 30.0
+            unique_pages = [unique_pages[int(i * step)] for i in range(30)]
         sample_images = []
-        used_pages = set()
         if original_loader is not None:
-            for vk in picked_keys:
-                p_choices = [p for p in by_variant[vk] if p not in used_pages] or by_variant[vk]
-                p_pick = random.choice(p_choices)
-                used_pages.add(p_pick)
+            for p_pick in unique_pages:
                 img = original_loader(p_pick)
                 if img is not None:
-                    sample_images.append((p_pick, vk, img))
+                    sample_images.append((p_pick, ", ".join(by_page_items[p_pick]), img))
+        self.log.emit(f"구분자·전환기호 판별 및 규격 통일 시작 (3회 다수결): 후보 {len(items)}건 (이미지 {len(sample_images)}장)")
+        from collections import Counter
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        import random
+
+        temps = [0.0, 0.2, 0.3]
+        run_results = []
         try:
-            res = transcriber.unify_dividers_and_scene_breaks(
-                items,
-                sample_images=sample_images,
-                cancelled_fn=lambda: self._cancelled,
-                log_cb=self._log_and_track,
-            )
-            self._emit_token_usage(transcriber)
+            with ThreadPoolExecutor(max_workers=3) as ex:
+                futs = {
+                    ex.submit(
+                        transcriber.unify_dividers_and_scene_breaks,
+                        items,
+                        sample_images=sample_images,
+                        cancelled_fn=lambda: self._cancelled,
+                        log_cb=self._log_and_track,
+                        temperature=t_val,
+                        label=f"구분자·전환기호 규격 통일 {r_idx + 1}/3",
+                    ): r_idx
+                    for r_idx, t_val in enumerate(temps)
+                }
+                done_v = 0
+                for fut in as_completed(futs):
+                    if self._cancelled:
+                        break
+                    r_res = fut.result()
+                    if isinstance(r_res, dict):
+                        run_results.append(r_res)
+                    done_v += 1
+                    self.progress_stage.emit(f"5/5 구분자·전환기호 판별 및 규격 통일 ({done_v}/3)")
+                    self.progress.emit(done_v, 3)
+                    self._emit_token_usage(transcriber)
         except Exception as exc:
             self.log.emit(f"[구분자·전환기호 규격 통일 실패] {exc}")
+            self.progress.emit(3, 3)
             return ordered, chapters
+
+        if not run_results:
+            self.progress.emit(3, 3)
+            return ordered, chapters
+
+        votes_by_id = {it["id"]: [] for it in items}
+        reason_by_vote = {}
+        for r_res in run_results:
+            seen_in_run = {}
+            for dm in r_res.get("demote", []) or []:
+                if not isinstance(dm, dict):
+                    continue
+                tid = str(dm.get("id", "") or "").strip().lstrip("<").rstrip(">")
+                reason = str(dm.get("reason", "") or "").strip()
+                if tid in votes_by_id and tid not in seen_in_run:
+                    seen_in_run[tid] = ("demote", "")
+                    if reason:
+                        reason_by_vote[(tid, ("demote", ""))] = reason
+            for pick in r_res.get("select", []) or []:
+                if not isinstance(pick, dict):
+                    continue
+                chosen = str(pick.get("select", "") or "").strip()
+                targets = [str(tid).strip().lstrip("<").rstrip(">") for tid in (pick.get("target", []) or []) if str(tid).strip()]
+                reason = str(pick.get("reason", "") or "").strip()
+                if not chosen:
+                    continue
+                for tid in targets:
+                    if tid in votes_by_id and tid not in seen_in_run:
+                        seen_in_run[tid] = ("select", chosen)
+                        if reason:
+                            reason_by_vote[(tid, ("select", chosen))] = reason
+            for tid in votes_by_id:
+                if tid not in seen_in_run:
+                    votes_by_id[tid].append(("keep", ""))
+                else:
+                    votes_by_id[tid].append(seen_in_run[tid])
 
         applied = 0
         touched_pages = set()
-        for pick in res.get("select", []) or []:
-            if not isinstance(pick, dict):
+        demoted_ids = set()
+        unified_groups = {}
+        for it in items:
+            tid = it["id"]
+            v_list = votes_by_id.get(tid, [])
+            if not v_list:
                 continue
-            chosen = str(pick.get("select", "") or "").strip()
-            targets = [str(tid).strip().lstrip("<").rstrip(">") for tid in (pick.get("target", []) or []) if str(tid).strip()]
-            reason = str(pick.get("reason", "") or "").strip()
-            if not chosen or not targets:
-                continue
-            group_cnt = 0
-            for tid in targets:
-                pair = id_map.get(tid)
-                if not pair:
-                    continue
-                ent, pr = pair
-                if pr.plain_text.strip() != chosen:
-                    pr.spans = [TextSpan(chosen, pr.is_all_bold)]
+            counts = Counter(v_list)
+            max_cnt = max(counts.values())
+            top_choices = [k for k, cnt in counts.items() if cnt == max_cnt]
+            winner = random.choice(top_choices) if len(top_choices) > 1 else top_choices[0]
+            vote_note = f"{max_cnt}/{len(v_list)}표" + (" · 동률 랜덤 선택" if len(top_choices) > 1 else "")
+            action_kind, val = winner
+            ent, pr = id_map[tid]
+            if action_kind == "demote":
+                old_t = pr.plain_text.strip()
+                pr.is_heading = False
+                pr.heading_level = 0
+                pr.block_type = "paragraph"
+                pr.is_toc_candidate = False
+                pr.is_bic_candidate = False
+                pr.is_scene_break = False
+                demoted_ids.add(tid)
+                applied += 1
+                p_no_dm = int(ent.get("page_no", 0))
+                touched_pages.add(p_no_dm)
+                rsn = reason_by_vote.get((tid, winner), "")
+                self.log.emit(f"[구분자→일반 문단 복원] p{p_no_dm}: '{old_t}' ({vote_note}" + (f", {rsn}" if rsn else "") + ")")
+            elif action_kind == "select" and val:
+                if pr.plain_text.strip() != val:
+                    pr.spans = [TextSpan(val, pr.is_all_bold)]
                     applied += 1
-                    group_cnt += 1
                     touched_pages.add(int(ent.get("page_no", 0)))
-            if group_cnt > 0:
-                self.log.emit(f"[구분자·전환기호 통일] {group_cnt}건 → '{chosen}'" + (f" ({reason})" if reason else ""))
+                    rsn = reason_by_vote.get((tid, winner), "")
+                    unified_groups.setdefault(val, [0, vote_note, rsn])[0] += 1
+
+        for chosen, (grp_cnt, vote_note, rsn) in unified_groups.items():
+            if grp_cnt > 0:
+                self.log.emit(f"[구분자·전환기호 통일] {grp_cnt}건 → '{chosen}' ({vote_note}" + (f", {rsn}" if rsn else "") + ")")
 
         if applied > 0:
             for p_no in sorted(touched_pages):
@@ -408,4 +517,7 @@ class TocReconcileWorkerMixin:
             save_ocr_backup(backup_dir, ordered)
             _, chapters = export_light_novel(DIR_OUT, epub_path.stem, ordered, epub_path, self.opts.save_txt_folder, True, design)
             self.chapters_updated.emit([c.title for c in chapters if c.title])
+        else:
+            self.log.emit("구분자·전환기호 판별 및 규격 통일 완료: 변경 사항 없음")
+        self.progress.emit(3, 3)
         return ordered, chapters

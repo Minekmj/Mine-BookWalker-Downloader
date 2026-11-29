@@ -34,6 +34,7 @@ class ProcessWorker(EntryMixin, NovelMixin, ReviewMixin, QThread):
     token_usage = Signal(int, int, int, int)
     pages_initialized = Signal(list)
     page_status = Signal(int, str, str, str)
+    page_commands = Signal(int, list)
     page_image_updated = Signal(int, str)
     chapters_updated = Signal(list)
     run_tmp_ready = Signal(str)

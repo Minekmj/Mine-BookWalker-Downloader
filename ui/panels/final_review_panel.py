@@ -24,7 +24,6 @@ class FinalReviewPanel(QWidget):
         ("epub_register_dividers_in_toc", "구분자(1, 2, 3...)를 EPUB 목차(내비게이션)에 등록"),
         ("gemini_review_duplicates", "중복 문단·페이지 내용 검수"),
         ("gemini_review_illustrations", "삽화 순서·누락·크롭 상태 검수"),
-        ("gemini_review_page_check", "페이지 체크"),
     ]
 
     def __init__(self, initial_settings: Dict, parent=None):
@@ -66,11 +65,6 @@ class FinalReviewPanel(QWidget):
         self.spin_missing_toc_batch.setSuffix("장")
         self.spin_missing_toc_batch.setMinimumHeight(30)
 
-        self.spin_page_check_batch = QSpinBox()
-        self.spin_page_check_batch.setRange(1, 30)
-        self.spin_page_check_batch.setSuffix("장")
-        self.spin_page_check_batch.setMinimumHeight(30)
-
         batch_grid.addWidget(QLabel("수정·재검수 반복"), 0, 0)
         batch_grid.addWidget(self.spin_review_passes, 0, 1)
         batch_grid.addWidget(QLabel("내용 검수 배치"), 0, 2)
@@ -79,8 +73,6 @@ class FinalReviewPanel(QWidget):
         batch_grid.addWidget(self.spin_illust_toc_batch, 1, 1)
         batch_grid.addWidget(QLabel("누락 목차 배치"), 1, 2)
         batch_grid.addWidget(self.spin_missing_toc_batch, 1, 3)
-        batch_grid.addWidget(QLabel("페이지 체크 배치"), 2, 0)
-        batch_grid.addWidget(self.spin_page_check_batch, 2, 1)
         batch_grid.setColumnStretch(4, 1)
         root.addLayout(batch_grid)
         root.addStretch()
@@ -89,7 +81,7 @@ class FinalReviewPanel(QWidget):
         self.chk_final_review.toggled.connect(lambda *_: self.changed.emit())
         for box in self.check_widgets.values():
             box.toggled.connect(lambda *_: self.changed.emit())
-        for spin in (self.spin_review_passes, self.spin_review_batch, self.spin_illust_toc_batch, self.spin_missing_toc_batch, self.spin_page_check_batch):
+        for spin in (self.spin_review_passes, self.spin_review_batch, self.spin_illust_toc_batch, self.spin_missing_toc_batch):
             spin.valueChanged.connect(lambda *_: self.changed.emit())
 
         self.set_config(initial_settings)
@@ -97,7 +89,7 @@ class FinalReviewPanel(QWidget):
     def _sync_enabled(self, enabled: bool):
         for box in self.check_widgets.values():
             box.setEnabled(enabled)
-        for spin in (self.spin_review_passes, self.spin_review_batch, self.spin_illust_toc_batch, self.spin_missing_toc_batch, self.spin_page_check_batch):
+        for spin in (self.spin_review_passes, self.spin_review_batch, self.spin_illust_toc_batch, self.spin_missing_toc_batch):
             spin.setEnabled(enabled)
 
     def get_config(self) -> Dict:
@@ -108,7 +100,6 @@ class FinalReviewPanel(QWidget):
         config["gemini_review_batch_size"] = self.spin_review_batch.value()
         config["gemini_illust_toc_batch_size"] = self.spin_illust_toc_batch.value()
         config["gemini_missing_toc_batch_size"] = self.spin_missing_toc_batch.value()
-        config["gemini_page_check_batch_size"] = self.spin_page_check_batch.value()
         return config
 
     def set_config(self, cfg: Dict):
@@ -125,7 +116,6 @@ class FinalReviewPanel(QWidget):
             (self.spin_review_batch, "gemini_review_batch_size", 15),
             (self.spin_illust_toc_batch, "gemini_illust_toc_batch_size", 5),
             (self.spin_missing_toc_batch, "gemini_missing_toc_batch_size", 8),
-            (self.spin_page_check_batch, "gemini_page_check_batch_size", 15),
         ):
             spin.blockSignals(True)
             spin.setValue(int(cfg.get(key, default)))

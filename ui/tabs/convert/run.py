@@ -158,6 +158,7 @@ class RunMixin():
         if self._live_dlg is not None:
             self.worker.pages_initialized.connect(self._live_dlg.init_pages)
             self.worker.page_status.connect(self._live_dlg.update_page_status)
+            self.worker.page_commands.connect(self._live_dlg.add_page_commands)
             self.worker.page_image_updated.connect(self._live_dlg.update_page_image)
             self.worker.chapters_updated.connect(self._live_dlg.update_chapters)
             self.worker.progress.connect(self._live_dlg.set_progress)

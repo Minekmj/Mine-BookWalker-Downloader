@@ -2,8 +2,13 @@ from PySide6.QtCore import QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QGroupBox, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
 
-version = "v0.1.0"
+version = "v0.1.1"
 update = """
+__v0.1.1__
+변경
+    * 검수 표시 기능 변경
+    * 문장 추가 시 한번 더 체크
+
 __v0.1.0__
 검수 강화
     * 기존 검수에서 전체 쓰기 권한으로 인한 환각이 강해 이를 수정

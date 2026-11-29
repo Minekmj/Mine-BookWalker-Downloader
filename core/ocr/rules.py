@@ -22,8 +22,10 @@ def is_scene_break_text(text: str) -> bool:
         return False
     if t in {".", ",", "。", "、", "・"}:
         return False
+    if all(ch in "-－―─━— 　" for ch in t):
+        return False
     if len(t) == 1 and t in {
-        "-", "－", "―", "─", "■", "□", "◆", "◇", "●", "○", "◎",
+        "■", "□", "◆", "◇", "●", "○", "◎",
         "▲", "△", "▼", "▽", "＊", "*", "※", "★", "☆", "♠", "♥", "♣", "♦", "❖",
     }:
         return True

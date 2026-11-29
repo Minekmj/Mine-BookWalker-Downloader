@@ -54,7 +54,8 @@ class MissingTocWorkerMixin:
             self.log.emit(f"[누락 목차 이미지 장 분할] p{p_no}: '{title}'" + (f" ({item['reason']})" if item.get("reason") else ""))
             return ordered, True
 
-        if (ent is None or need_reocr) and raw_paras:
+        existing_paras = _ordered_paragraphs(ent.get("paragraphs", [])) if (ent is not None and ent.get("type") == "text") else []
+        if (ent is None or (need_reocr and (ent.get("type") != "text" or len(raw_paras) >= len(existing_paras)))) and raw_paras:
             new_paras = []
             has_title_in_paras = False
             t_key = _plain_key(title)

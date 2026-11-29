@@ -6,7 +6,7 @@ from typing import Callable, Dict, List, Optional
 from PIL import Image
 
 from core.gemini.markup import _is_json_parse_error
-from core.gemini.prompts import CONTENT_REVIEW_PROMPT_TEMPLATE, PAGE_CHECK_PROMPT, VERIFY_REVIEW_COMMANDS_PROMPT
+from core.gemini.prompts import CONTENT_REVIEW_PROMPT_TEMPLATE, PAGE_CHECK_PROMPT, PAGE_ORDER_LINEBREAK_PROMPT, PLUS_POSITION_VERIFY_PROMPT, VERIFY_REVIEW_COMMANDS_PROMPT
 from core.gemini.review.base import _HANGUL_RE, is_retryable_review_error
 
 
@@ -23,6 +23,7 @@ class ContentReviewMixin:
         batch_size: int = 15,
         on_batch_done: Optional[Callable[[Dict], None]] = None,
         printed_toc: Optional[List[str]] = None,
+        order_linebreak_only: bool = False,
     ) -> Dict:
         from google.genai import types
         schema = {
@@ -53,7 +54,10 @@ class ContentReviewMixin:
             "illustrations": "挿絵順序・周辺文脈の確認",
         }
         checks_text = " / ".join(check_names.get(item, item) for item in checks)
-        prompt = CONTENT_REVIEW_PROMPT_TEMPLATE.format(checks_text=checks_text) + self._extra_prompt("prompt_extra_content_review") + "DATA: "
+        if order_linebreak_only:
+            prompt = PAGE_ORDER_LINEBREAK_PROMPT
+        else:
+            prompt = CONTENT_REVIEW_PROMPT_TEMPLATE.format(checks_text=checks_text) + self._extra_prompt("prompt_extra_content_review") + "DATA: "
         batches: List[List[Dict]] = []
         cur_batch: List[Dict] = []
         cur_chars = 0
@@ -266,6 +270,7 @@ class ContentReviewMixin:
         verify_items: List[Dict],
         cancelled_fn: Optional[Callable[[], bool]] = None,
         max_concurrent: int = 4,
+        progress_cb: Optional[Callable[[int, int], None]] = None,
         log_cb: Optional[Callable[[str], None]] = None,
         original_loader: Optional[Callable[[int], Optional[Image.Image]]] = None,
         batch_size: int = 10,
@@ -316,7 +321,7 @@ class ContentReviewMixin:
                 cancelled_fn=cancelled_fn,
                 log_cb=log_cb,
                 label=f"수정 명령 체크 {b_idx + 1}/{len(batches)}",
-                max_attempts=2,
+                max_attempts=5,
             )
             if not isinstance(data, dict):
                 return set()
@@ -324,6 +329,7 @@ class ContentReviewMixin:
                 return set()
             return {str(x).strip().lstrip("<").rstrip(">") for x in (data.get("reject", []) or []) if str(x).strip()}
 
+        done_count = 0
         ex = ThreadPoolExecutor(max_workers=workers)
         try:
             futs = {ex.submit(run_verify_batch, idx, b): idx for idx, b in enumerate(batches)}
@@ -341,6 +347,9 @@ class ContentReviewMixin:
                     except Exception as exc:
                         if log_cb:
                             log_cb(f"[수정 명령 체크 오류 · 통과 처리] {exc}")
+                    done_count += 1
+                    if progress_cb:
+                        progress_cb(done_count, len(batches))
         except BaseException:
             ex.shutdown(wait=False, cancel_futures=True)
             raise
@@ -348,6 +357,113 @@ class ContentReviewMixin:
             ex.shutdown(wait=True)
         return rejected_ids
 
+
+    def verify_plus_positions(
+        self,
+        plus_items: List[Dict],
+        cancelled_fn: Optional[Callable[[], bool]] = None,
+        max_concurrent: int = 4,
+        progress_cb: Optional[Callable[[int, int], None]] = None,
+        log_cb: Optional[Callable[[str], None]] = None,
+        original_loader: Optional[Callable[[int], Optional[Image.Image]]] = None,
+        batch_size: int = 10,
+        temperature: float = 0.0,
+        label_prefix: str = "plus 위치 재확인",
+    ) -> Dict[str, Dict]:
+        if not plus_items:
+            return {}
+        from google.genai import types
+        schema = {
+            "type": "OBJECT",
+            "properties": {
+                "choices": {
+                    "type": "ARRAY",
+                    "items": {
+                        "type": "OBJECT",
+                        "properties": {
+                            "id": {"type": "STRING"},
+                            "select": {"type": "STRING"},
+                            "reason": {"type": "STRING"},
+                        },
+                        "required": ["id", "select", "reason"],
+                    },
+                }
+            },
+            "required": ["choices"],
+        }
+        bs = max(1, int(batch_size))
+        batches = [plus_items[i:i + bs] for i in range(0, len(plus_items), bs)]
+        total_batches = len(batches)
+        key_cap = max(1, self.pool.slot_count() * 2) if hasattr(self.pool, "slot_count") else 2
+        workers = max(1, min(key_cap, int(max_concurrent), total_batches))
+        choices_by_id: Dict[str, Dict] = {}
+        done_count = 0
+
+        def run_plus_batch(b_idx: int, batch: List[Dict]) -> List[Dict]:
+            contents = ["DATA:"]
+            for item in batch:
+                p_no = int(item["page_no"])
+                contents.append(
+                    f"### PAGE {p_no} ###\n" + json.dumps(item["candidates"], ensure_ascii=False)
+                )
+                if original_loader is not None and p_no > 0:
+                    img = original_loader(p_no)
+                    if img is not None:
+                        thumb = img.convert("RGB")
+                        thumb.thumbnail((1100, 1400), Image.Resampling.LANCZOS)
+                        buf = io.BytesIO()
+                        thumb.save(buf, format="JPEG", quality=85, optimize=True)
+                        contents.append(types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg"))
+            config = self._make_config(types, float(temperature), 8192, schema, "HIGH")
+            if hasattr(config, "model_copy"):
+                config = config.model_copy(update={"system_instruction": PLUS_POSITION_VERIFY_PROMPT})
+            data = self._generate_json_with_retry(
+                contents=contents,
+                config=config,
+                cancelled_fn=cancelled_fn,
+                log_cb=log_cb,
+                label=f"{label_prefix} {b_idx + 1}/{total_batches}",
+                max_attempts=5,
+            )
+            if not isinstance(data, dict):
+                return []
+            return list(data.get("choices", []) or [])
+
+        ex = ThreadPoolExecutor(max_workers=workers)
+        try:
+            futs = {ex.submit(run_plus_batch, idx, b): idx for idx, b in enumerate(batches)}
+            pending = set(futs.keys())
+            while pending:
+                if cancelled_fn and cancelled_fn():
+                    ex.shutdown(wait=False, cancel_futures=True)
+                    raise InterruptedError("취소됨")
+                done, pending = wait(pending, timeout=0.25, return_when=FIRST_COMPLETED)
+                for fut in done:
+                    try:
+                        for ch in fut.result():
+                            if not isinstance(ch, dict):
+                                continue
+                            cid = str(ch.get("id", "") or "").strip()
+                            sel = str(ch.get("select", "") or "").strip().lower()
+                            if cid and sel in ("up", "base", "down", "ignore"):
+                                choices_by_id[cid] = {
+                                    "select": sel,
+                                    "reason": str(ch.get("reason", "") or "").strip(),
+                                }
+                    except InterruptedError:
+                        raise
+                    except Exception as exc:
+                        if log_cb:
+                            log_cb(f"[plus 위치 재확인 오류 · 넘어감] {exc}")
+                    done_count += 1
+                    if progress_cb:
+                        progress_cb(done_count, total_batches)
+        except BaseException:
+            ex.shutdown(wait=False, cancel_futures=True)
+            raise
+        else:
+            ex.shutdown(wait=True)
+        return choices_by_id
 
     def check_pages_after_review(
         self,
@@ -413,7 +529,7 @@ class ContentReviewMixin:
                     cancelled_fn=cancelled_fn,
                     log_cb=log_cb,
                     label=f"페이지 체크 {b_idx + 1}/{total_batches}",
-                    max_attempts=2,
+                    max_attempts=5,
                 )
             except InterruptedError:
                 raise

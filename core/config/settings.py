@@ -75,7 +75,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "epub_register_dividers_in_toc": False,
     "gemini_review_duplicates": True,
     "gemini_review_illustrations": True,
-    "gemini_review_page_check": True,
+    "gemini_review_page_check": False,
     "gemini_page_check_batch_size": 15,
     "gemini_review_passes": 1,
     "gemini_review_batch_size": 15,

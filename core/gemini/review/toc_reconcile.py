@@ -17,6 +17,8 @@ class TocReconcileMixin:
         candidates: List[Dict],
         toc_images: Optional[List[Tuple[int, Image.Image]]] = None,
         cancelled_fn: Optional[Callable[[], bool]] = None,
+        progress_cb: Optional[Callable[[int, int], None]] = None,
+        on_chunk_done: Optional[Callable[[Dict], None]] = None,
         log_cb: Optional[Callable[[str], None]] = None,
     ) -> Dict:
         if not candidates:
@@ -106,44 +108,53 @@ class TocReconcileMixin:
             if cancelled_fn and cancelled_fn():
                 break
             data = run_chunk_resilient(chunk, f"목차·구분자 문맥 판별 {chunk_idx}/{len(chunks)}", chunk_idx == 1)
-            if not isinstance(data, dict):
-                continue
-            for item in data.get("promotions", []) or []:
-                if not isinstance(item, dict):
-                    continue
-                try:
-                    page_no = int(item.get("page_no", 0))
-                    para_index = int(item.get("para_index", -1))
-                    heading_level = max(1, min(2, int(item.get("heading_level", 1) or 1)))
-                except (TypeError, ValueError):
-                    continue
-                title = str(item.get("chapter_title", "")).strip()
-                if not has_hangul_source and _HANGUL_RE.search(title):
-                    continue
-                if page_no > 0 and para_index >= 0 and title and (page_no, para_index) not in seen_promo:
-                    seen_promo.add((page_no, para_index))
-                    all_promotions.append({
-                        "page_no": page_no,
-                        "para_index": para_index,
-                        "chapter_title": title,
-                        "heading_level": heading_level,
-                        "reason": str(item.get("reason", "")).strip(),
-                    })
-            for item in data.get("demotions", []) or []:
-                if not isinstance(item, dict):
-                    continue
-                try:
-                    page_no = int(item.get("page_no", 0))
-                    para_index = int(item.get("para_index", -1))
-                except (TypeError, ValueError):
-                    continue
-                if page_no > 0 and para_index >= 0 and (page_no, para_index) not in seen_demo and (page_no, para_index) not in seen_promo:
-                    seen_demo.add((page_no, para_index))
-                    all_demotions.append({
-                        "page_no": page_no,
-                        "para_index": para_index,
-                        "reason": str(item.get("reason", "")).strip(),
-                    })
+            chunk_promos = []
+            chunk_demos = []
+            if isinstance(data, dict):
+                for item in data.get("promotions", []) or []:
+                    if not isinstance(item, dict):
+                        continue
+                    try:
+                        page_no = int(item.get("page_no", 0))
+                        para_index = int(item.get("para_index", -1))
+                        heading_level = max(1, min(2, int(item.get("heading_level", 1) or 1)))
+                    except (TypeError, ValueError):
+                        continue
+                    title = str(item.get("chapter_title", "")).strip()
+                    if not has_hangul_source and _HANGUL_RE.search(title):
+                        continue
+                    if page_no > 0 and para_index >= 0 and title and (page_no, para_index) not in seen_promo:
+                        seen_promo.add((page_no, para_index))
+                        p_obj = {
+                            "page_no": page_no,
+                            "para_index": para_index,
+                            "chapter_title": title,
+                            "heading_level": heading_level,
+                            "reason": str(item.get("reason", "")).strip(),
+                        }
+                        all_promotions.append(p_obj)
+                        chunk_promos.append(p_obj)
+                for item in data.get("demotions", []) or []:
+                    if not isinstance(item, dict):
+                        continue
+                    try:
+                        page_no = int(item.get("page_no", 0))
+                        para_index = int(item.get("para_index", -1))
+                    except (TypeError, ValueError):
+                        continue
+                    if page_no > 0 and para_index >= 0 and (page_no, para_index) not in seen_demo and (page_no, para_index) not in seen_promo:
+                        seen_demo.add((page_no, para_index))
+                        d_obj = {
+                            "page_no": page_no,
+                            "para_index": para_index,
+                            "reason": str(item.get("reason", "")).strip(),
+                        }
+                        all_demotions.append(d_obj)
+                        chunk_demos.append(d_obj)
+            if on_chunk_done and (chunk_promos or chunk_demos):
+                on_chunk_done({"promotions": chunk_promos, "demotions": chunk_demos})
+            if progress_cb:
+                progress_cb(chunk_idx, len(chunks))
         return {"promotions": all_promotions, "demotions": all_demotions}
 
 
@@ -153,9 +164,11 @@ class TocReconcileMixin:
         sample_images: Optional[List[Tuple[int, str, Image.Image]]] = None,
         cancelled_fn: Optional[Callable[[], bool]] = None,
         log_cb: Optional[Callable[[str], None]] = None,
+        temperature: float = 0.0,
+        label: str = "구분자·전환기호 규격 통일",
     ) -> Dict:
-        if len(items) < 2:
-            return {"select": []}
+        if not items:
+            return {"select": [], "demote": []}
         from google.genai import types
         schema = {
             "type": "OBJECT",
@@ -171,40 +184,64 @@ class TocReconcileMixin:
                         },
                         "required": ["select", "target", "reason"],
                     },
-                }
+                },
+                "demote": {
+                    "type": "ARRAY",
+                    "items": {
+                        "type": "OBJECT",
+                        "properties": {
+                            "id": {"type": "STRING"},
+                            "reason": {"type": "STRING"},
+                        },
+                        "required": ["id", "reason"],
+                    },
+                },
             },
-            "required": ["select"],
+            "required": ["select", "demote"],
         }
-        lines = [
-            f"<{it['id']}> [{it['kind']}] p{it['page_no']}: {it['text']}"
-            for it in items
-        ]
+        lines = []
+        for it in items:
+            prev_s = it.get("prev_context", "")
+            next_s = it.get("next_context", "")
+            lines.append(
+                f"<{it['id']}> [{it['kind']}] p{it['page_no']}: {it['text']} | prev_2: {json.dumps(prev_s, ensure_ascii=False)} | next_2: {json.dumps(next_s, ensure_ascii=False)}"
+            )
         prompt = (
-            "あなたは電子書籍の場面転換記号（scene_break）および区分者（bic）の表記統一担当者です。\n"
-            "以下は書籍全体から抽出された <id1>, <id2>, ... 付きの場面転換記号・区分者の一覧です。\n"
-            "同じ役割・同じ系列の記号なのにOCRの揺れで表記がバラバラになっているもの（例：◆◆◆、◆、◇◆◇ が混在、または ＊、＊　＊　＊、*** が混在、あるいは同じ装飾記号の崩れなど）があれば、統一後の正しい表記を \"select\" に、統一対象となるID配列（例：[\"id1\", \"id2\", \"id3\"]）を \"target\" に入れて返してください。\n"
+            "あなたは電子書籍の場面転換記号（scene_break）および区分者（bic）の判定・表記統一担当者です。\n"
+            "以下は書籍全体から抽出された <id1>, <id2>, ... 付きの場面転換記号・区分者候補と、その前後2文の文脈（prev_2, next_2）、および各ページ原本画像（PAGE <page_no>）です。\n"
+            "【絶対最優先・画像至上主義】\n"
+            "- OCRテキストの表記（例：◇◆、◇、◇ ◆ ◇ 等）は誤認識が多いため絶対に信用しないでください。必ず添付されたページ原本画像（PAGE <page_no>）に実際に印刷されている記号の形・個数・色（白◇/黒◆）だけを100%基準にして判定してください！\n"
+            "- 縦書きの小説では、◇◆◇ や ◇◇◇ のような3連記号も縦1列に並んで印刷されます。OCRが2個（◇◆）や1個（◇）に見落としているだけでも、画像上に3個印刷されていれば同じ ◇◆◇ グループとして統一してください（縦並びだからといって2個の ◇◆ と別グループに分けたりしないでください）。\n"
+            "【重要手順】\n"
+            "1. まず各IDについて、前後2文（prev_2, next_2）とページ原本画像を確認し、それが本当に場面転換・区分記号かどうか判定してください。「───」「――」「―――」のようなダッシュ・줄표、セリフの一部、または通常の本文・文中の数字・記号である場合は、統一対象から外し必ず \"demote\" 配列（id, reason）に入れて通常段落へ戻してください。\n"
+            "2. 本当の場面転換・区分記号であるIDについては、必ずページ原本画像（PAGE <page_no>）を見て、画像上で同じ見た目・同じ種類の記号をすべて1つのグループにまとめてください。\n"
+            "3. 書籍内に画像上明らかに別種類の記号（例：◇◇◇グループ、＊＊＊グループ、☆☆☆グループ等）が複数存在する場合は、種類ごとに複数のグループを配列として返してください（複数グループ出力可）。\n"
+            "4. 各グループの \"select\" には、不要な半角スペースを勝手に入れず画像どおりの正しい記号表記（例：◇◆◇、◇◇◇、＊＊＊）を入れ、\"target\" にそのグループに属する全ID配列を入れてください。\n"
             "規則：\n"
-            "1. 1, 2, 3 や 一, 二, 三 のような連番や、互いに明確に異なる意味・役割の区分者まで無理に同じ記号に統一しないでください。\n"
-            "2. 統一が不要なIDや、すでに表記が揃っているグループはselect配列に含めないでください。\n"
-            "3. selectには原本の日本語・記号のみを入れ、reasonは簡潔な韓国語（한국어）で記述してください。\n"
+            "1. 1, 2, 3 や 一, 二, 三 のような連番や、画像上で明らかに異なる種類の記号まで無理に同じグループに混ぜないでください。\n"
+            "2. すでにグループ内の全IDが完全に同じ表記で統一されているグループや、単独で統一不要なIDはselect配列に含めないでください。\n"
+            "3. selectには原本の記号のみを入れ、reasonは簡潔な韓国語（한국어）で記述してください。\n"
             "DATA:\n" + "\n".join(lines)
         )
-        config = self._make_config(types, 0.0, 8192, schema, "HIGH")
+        config = self._make_config(types, float(temperature), 8192, schema, "HIGH")
         contents = [prompt]
-        for p_no, sample_txt, image in (sample_images or [])[:5]:
+        for p_no, sample_txt, image in (sample_images or [])[:30]:
             thumb = image.convert("RGB")
-            thumb.thumbnail((1100, 1400), Image.Resampling.LANCZOS)
+            thumb.thumbnail((900, 1200), Image.Resampling.LANCZOS)
             buf = io.BytesIO()
-            thumb.save(buf, format="JPEG", quality=82, optimize=True)
-            contents.append(f"SAMPLE PAGE {p_no} (contains: {sample_txt})")
+            thumb.save(buf, format="JPEG", quality=80, optimize=True)
+            contents.append(f"PAGE {p_no} ({sample_txt})")
             contents.append(types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg"))
         data = self._generate_json_with_retry(
             contents=contents,
             config=config,
             cancelled_fn=cancelled_fn,
             log_cb=log_cb,
-            label="구분자·전환기호 규격 통일",
+            label=label,
         )
         if not isinstance(data, dict):
-            return {"select": []}
-        return {"select": list(data.get("select", []) or [])}
+            return {"select": [], "demote": []}
+        return {
+            "select": list(data.get("select", []) or []),
+            "demote": list(data.get("demote", []) or []),
+        }
