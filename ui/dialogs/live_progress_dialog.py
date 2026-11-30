@@ -515,6 +515,11 @@ class _PageCompareDialog(QDialog):
         old_lines = old_text.split("\n")
         new_lines = new_text.split("\n")
         cmds = list(getattr(self, "_commands", []) or [])
+        old_covered = []
+        new_covered = []
+
+        def _overlaps(ranges, s_p, e_p):
+            return any(s_p < re_p and e_p > rs_p for rs_p, re_p in ranges)
 
         if cmds:
             for act in cmds:
@@ -528,52 +533,103 @@ class _PageCompareDialog(QDialog):
                     if p_old >= 0:
                         _add_sel(self.edit_old, old_selections, self._old_highlights, p_old, p_old + len(a_s), rep_fmt, rep_fg, rep_bg)
                         old_boxes.append((p_old, p_old + len(a_s), QColor("#facc15")))
+                        old_covered.append((p_old, p_old + len(a_s)))
                     if p_new >= 0:
                         _add_sel(self.edit_new, new_selections, self._new_highlights, p_new, p_new + len(b_s), rep_fmt, rep_fg, rep_bg)
                         new_boxes.append((p_new, p_new + len(b_s), QColor("#facc15")))
+                        new_covered.append((p_new, p_new + len(b_s)))
                 elif kind in ("plus_up", "plus_down") and len(act) >= 2:
                     b_s = str(act[1])
-                    p_new = new_text.find(b_s)
+                    p_new = new_text.find(b_s) if kind == "plus_up" else new_text.rfind(b_s)
                     if p_new >= 0:
                         _add_sel(self.edit_new, new_selections, self._new_highlights, p_new, p_new + len(b_s), add_fmt, add_fg, add_bg)
+                        new_covered.append((p_new, p_new + len(b_s)))
                 elif kind in ("plus_center", "plus_center_up") and len(act) >= 3:
                     b_s = str(act[2])
-                    p_new = new_text.find(b_s)
+                    l_anchor = _line_no_from_id(act[1])
+                    start_line = max(0, l_anchor - (2 if kind == "plus_center_up" else 1))
+                    start_off = sum(len(x) + 1 for x in new_lines[:min(start_line, len(new_lines))])
+                    p_new = new_text.find(b_s, start_off)
+                    if p_new < 0:
+                        p_new = new_text.find(b_s)
                     if p_new >= 0:
                         _add_sel(self.edit_new, new_selections, self._new_highlights, p_new, p_new + len(b_s), add_fmt, add_fg, add_bg)
+                        new_covered.append((p_new, p_new + len(b_s)))
                 elif kind == "minus" and len(act) >= 3:
                     del_s = str(act[2])
-                    p_old = old_text.find(del_s)
+                    l_del = _line_no_from_id(act[1])
+                    p_old = -1
+                    if 1 <= l_del <= len(old_lines):
+                        cand_off = sum(len(x) + 1 for x in old_lines[:l_del - 1])
+                        if old_lines[l_del - 1] == del_s or del_s in old_lines[l_del - 1]:
+                            p_old = old_text.find(del_s, cand_off)
+                    if p_old < 0:
+                        p_old = old_text.find(del_s)
                     if p_old >= 0:
                         _add_sel(self.edit_old, old_selections, self._old_highlights, p_old, p_old + len(del_s), del_fmt, del_fg, del_bg)
+                        old_covered.append((p_old, p_old + len(del_s)))
                 elif kind == "change" and len(act) >= 3:
                     l1 = _line_no_from_id(act[1])
                     l2 = _line_no_from_id(act[2])
                     if l1 > 0 and l2 > 0:
                         change_pairs.append((l1, l2))
                         change_pairs.append((l2, l1))
-        else:
-            orig_del_fg, orig_del_bg = QColor("#b91c1c"), QColor("#fee2e2")
-            orig_add_fg, orig_add_bg = QColor("#92400e"), QColor("#fef08a")
+                        if 1 <= l1 <= len(old_lines):
+                            s1 = sum(len(x) + 1 for x in old_lines[:l1 - 1])
+                            old_covered.append((s1, s1 + len(old_lines[l1 - 1])))
+                        if 1 <= l2 <= len(old_lines):
+                            s2 = sum(len(x) + 1 for x in old_lines[:l2 - 1])
+                            old_covered.append((s2, s2 + len(old_lines[l2 - 1])))
+                        if 1 <= l1 <= len(new_lines):
+                            sn1 = sum(len(x) + 1 for x in new_lines[:l1 - 1])
+                            new_covered.append((sn1, sn1 + len(new_lines[l1 - 1])))
+                        if 1 <= l2 <= len(new_lines):
+                            sn2 = sum(len(x) + 1 for x in new_lines[:l2 - 1])
+                            new_covered.append((sn2, sn2 + len(new_lines[l2 - 1])))
+                elif kind == "sum" and len(act) >= 3:
+                    l1 = _line_no_from_id(act[1])
+                    l2 = _line_no_from_id(act[2])
+                    if 1 <= l1 <= len(old_lines) and 1 <= l2 <= len(old_lines):
+                        s1 = sum(len(x) + 1 for x in old_lines[:l1 - 1])
+                        e1 = s1 + len(old_lines[l1 - 1])
+                        s2 = sum(len(x) + 1 for x in old_lines[:l2 - 1])
+                        e2 = s2 + len(old_lines[l2 - 1])
+                        _add_sel(self.edit_old, old_selections, self._old_highlights, s1, e1, chg_fmt, chg_fg, chg_bg)
+                        _add_sel(self.edit_old, old_selections, self._old_highlights, s2, e2, chg_fmt, chg_fg, chg_bg)
+                        old_boxes.append((s1, e1, QColor("#60a5fa")))
+                        old_boxes.append((s2, e2, QColor("#60a5fa")))
+                        old_covered.append((s1, e2))
+                        merged_s = old_lines[l1 - 1] + old_lines[l2 - 1]
+                        p_merged = new_text.find(merged_s)
+                        if p_merged >= 0:
+                            _add_sel(self.edit_new, new_selections, self._new_highlights, p_merged, p_merged + len(merged_s), chg_fmt, chg_fg, chg_bg)
+                            new_boxes.append((p_merged, p_merged + len(merged_s), QColor("#60a5fa")))
+                            new_covered.append((p_merged, p_merged + len(merged_s)))
+                            l_new = new_text[:p_merged].count("\n") + 1
+                            change_pairs.append((l1, l_new))
+                            change_pairs.append((l2, l_new))
 
-            orig_del_fmt = QTextCharFormat()
-            orig_del_fmt.setForeground(orig_del_fg)
-            orig_del_fmt.setBackground(orig_del_bg)
-            orig_del_fmt.setFontWeight(QFont.Weight.Bold)
+        orig_del_fg, orig_del_bg = QColor("#b91c1c"), QColor("#fee2e2")
+        orig_add_fg, orig_add_bg = QColor("#92400e"), QColor("#fef08a")
 
-            orig_add_fmt = QTextCharFormat()
-            orig_add_fmt.setForeground(orig_add_fg)
-            orig_add_fmt.setBackground(orig_add_bg)
-            orig_add_fmt.setFontWeight(QFont.Weight.Bold)
+        orig_del_fmt = QTextCharFormat()
+        orig_del_fmt.setForeground(orig_del_fg)
+        orig_del_fmt.setBackground(orig_del_bg)
+        orig_del_fmt.setFontWeight(QFont.Weight.Bold)
 
-            matcher = SequenceMatcher(None, old_text, new_text, autojunk=False)
-            for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-                if tag == "equal":
-                    continue
-                if tag in ("delete", "replace") and i2 > i1:
-                    _add_sel(self.edit_old, old_selections, self._old_highlights, i1, i2, orig_del_fmt, orig_del_fg, orig_del_bg)
-                if tag in ("insert", "replace") and j2 > j1:
-                    _add_sel(self.edit_new, new_selections, self._new_highlights, j1, j2, orig_add_fmt, orig_add_fg, orig_add_bg)
+        orig_add_fmt = QTextCharFormat()
+        orig_add_fmt.setForeground(orig_add_fg)
+        orig_add_fmt.setBackground(orig_add_bg)
+        orig_add_fmt.setFontWeight(QFont.Weight.Bold)
+
+        matcher = SequenceMatcher(None, old_text, new_text, autojunk=False)
+        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+            if tag == "equal":
+                continue
+            if tag in ("delete", "replace") and i2 > i1 and not _overlaps(old_covered, i1, i2):
+                _add_sel(self.edit_old, old_selections, self._old_highlights, i1, i2, orig_del_fmt, orig_del_fg, orig_del_bg)
+            if tag in ("insert", "replace") and j2 > j1 and not _overlaps(new_covered, j1, j2):
+                _add_sel(self.edit_new, new_selections, self._new_highlights, j1, j2, orig_add_fmt, orig_add_fg, orig_add_bg)
 
         for l_old, l_new in change_pairs:
             if 1 <= l_old <= len(old_lines):

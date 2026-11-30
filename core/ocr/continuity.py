@@ -1,10 +1,18 @@
 from typing import Dict, List
 
+from core.ocr.local_fix import merge_consecutive_special_paragraphs
 from core.ocr.models import OCRParagraph
 from core.ocr.rules import is_scene_break_text
 
 
 _HARD_ENDINGS = ("。", "！", "？", "!", "?", "」", "』", "】", "）", ")", "…", "……")
+
+
+def _has_unclosed_quote_or_paren(text: str) -> bool:
+    for op, cl in (("「", "」"), ("『", "』"), ("（", "）"), ("(", ")"), ("【", "】")):
+        if text.count(op) > text.count(cl):
+            return True
+    return False
 
 
 def _can_join(previous: OCRParagraph, following: OCRParagraph) -> bool:
@@ -16,15 +24,20 @@ def _can_join(previous: OCRParagraph, following: OCRParagraph) -> bool:
         return False
     if following.block_type in {"toc_title", "chapter_heading", "section_heading", "divider", "scene_break", "toc_entry"}:
         return False
+    raw_right = following.plain_text
     left = previous.plain_text.rstrip()
-    right = following.plain_text.lstrip()
+    right = raw_right.lstrip()
     if not left or not right:
         return False
+    if raw_right.startswith("\u3000"):
+        return False
+    if right.startswith(("「", "『", "【", "◆", "◇", "＊", "*", "※")):
+        return False
+    if _has_unclosed_quote_or_paren(left):
+        return True
     if previous.ends_open:
         return True
     if left.endswith(_HARD_ENDINGS):
-        return False
-    if right.startswith(("「", "『", "【", "◆", "◇", "＊", "*", "※")):
         return False
     return True
 
@@ -39,7 +52,8 @@ def merge_page_continuations(entries: List[Dict]) -> List[Dict]:
     for entry in ordered:
         if entry.get("type") != "text":
             continue
-        paragraphs = entry.get("paragraphs", [])
+        paragraphs = merge_consecutive_special_paragraphs(entry.get("paragraphs", []))
+        entry["paragraphs"] = paragraphs
         for paragraph in paragraphs:
             actual_scene_break = is_scene_break_text(paragraph.plain_text)
             paragraph.is_scene_break = actual_scene_break

@@ -7,7 +7,8 @@ from core.gemini.markup import (
     strip_ruby_tags,
     strip_structure_tags,
 )
-from core.ocr import OCRParagraph, TextSpan, clean_japanese_ocr_artifacts, is_scene_break_text, merge_consecutive_special_paragraphs
+from core.ocr import OCRParagraph, TextSpan, clean_japanese_ocr_artifacts, is_scene_break_text
+from core.ocr.local_fix import split_lumped_toc_text
 
 _HANGUL_CHAR_RE = re.compile(r"[\uAC00-\uD7A3]")
 
@@ -83,6 +84,24 @@ def parse_page_paragraphs(raw_paras: List[dict], ends_open: bool, p_no: int, lan
             )
             next_order += 1
         else:
+            lumped_toc = _split_lumped_toc_line(txt)
+            if lumped_toc:
+                for sub_txt, role in lumped_toc:
+                    para_objs.append(
+                        OCRParagraph(
+                            spans=[TextSpan(sub_txt, False)],
+                            is_scene_break=False,
+                            is_heading=False,
+                            heading_level=0,
+                            block_type=role,
+                            reading_order=next_order,
+                            is_toc_entry=(role == "toc_entry"),
+                            is_toc_candidate=False,
+                            is_bic_candidate=False,
+                        )
+                    )
+                    next_order += 1
+                continue
             segments = extract_tagged_segments(txt)
             if not segments:
                 fallback_tag = "bic" if "<bic" in low_txt else ("title" if ("<title" in low_txt or "<ft" in low_txt) else "")
@@ -116,22 +135,41 @@ def parse_page_paragraphs(raw_paras: List[dict], ends_open: bool, p_no: int, lan
 
 
 
+def _split_lumped_toc_line(txt: str) -> List[tuple]:
+    return split_lumped_toc_text(strip_structure_tags(txt).strip())
+
+
+def parse_line_list_paragraphs(line_list: list, p_no: int, language: str) -> List[OCRParagraph]:
+    if not isinstance(line_list, list):
+        return []
+    return parse_line_dict_paragraphs({str(i): v for i, v in enumerate(line_list, start=1)}, p_no, language)
+
+
 def parse_line_dict_paragraphs(line_dict: dict, p_no: int, language: str) -> List[OCRParagraph]:
     if not isinstance(line_dict, dict):
         return []
+    _BANNER_LEAK_RE = re.compile(
+        r'^(?:JSON\s*KEY\s*:\s*"?page\d+"?.*|END\s+OF\s+IMAGE\s*#?\d+.*|IMAGE\s*#?\d+\s*\|\s*page_no=\d+.*)$',
+        re.IGNORECASE,
+    )
+
     def _sort_key(kv):
         k = str(kv[0]).strip()
-        m = re.search(r"(\d+)", k)
+        m = re.fullmatch(r"(?:line|id)?\s*(\d+)", k, re.IGNORECASE) or re.search(r"(\d+)", k)
         return (0, int(m.group(1)), k) if m else (1, 0, k)
 
     para_objs: List[OCRParagraph] = []
     for k, raw_val in sorted(line_dict.items(), key=_sort_key):
         txt = clean_japanese_ocr_artifacts(strip_ruby_tags(str(raw_val or "").strip()), language)
-        if not txt:
+        if not txt or _BANNER_LEAK_RE.match(strip_structure_tags(txt).strip()):
             continue
-        segments = extract_tagged_segments(txt)
-        if not segments:
-            segments = [(strip_structure_tags(txt), "")]
+        lumped_toc = _split_lumped_toc_line(txt)
+        if lumped_toc:
+            segments = lumped_toc
+        else:
+            segments = extract_tagged_segments(txt)
+            if not segments:
+                segments = [(strip_structure_tags(txt), "")]
         for sub_txt, seg_tag in segments:
             sub_clean = strip_structure_tags(sub_txt).strip()
             if not sub_clean:
@@ -176,4 +214,4 @@ def parse_line_dict_paragraphs(line_dict: dict, p_no: int, language: str) -> Lis
                     is_bic_candidate=(seg_tag == "bic"),
                 )
             )
-    return merge_consecutive_special_paragraphs(para_objs)
+    return para_objs

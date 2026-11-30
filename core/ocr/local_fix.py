@@ -110,16 +110,6 @@ def merge_consecutive_special_paragraphs(paragraphs: List[OCRParagraph]) -> List
 def apply_local_pre_corrections(entries: List[Dict]) -> int:
     fixed = 0
     ordered = sorted(entries, key=lambda item: int(item.get("page_no", 0)))
-    for entry in ordered:
-        if entry.get("type") != "text":
-            continue
-        paras = entry.get("paragraphs", [])
-        if not paras:
-            continue
-        new_paras = merge_consecutive_special_paragraphs(paras)
-        if len(new_paras) != len(paras):
-            fixed += 1
-        entry["paragraphs"] = new_paras
 
     prev_entry = None
     for entry in ordered:
@@ -204,3 +194,58 @@ def normalize_scene_breaks_in_entries(entries: List[Dict]) -> int:
                     p.spans = [TextSpan(target, False)]
                     changed += 1
     return changed
+
+
+_LUMPED_TOC_HEAD_RE = re.compile(
+    r"^(目次|もくじ|목차|차례|Table\s+of\s+Contents|Contents)[\s\u3000:：]+(.+)$",
+    re.IGNORECASE,
+)
+_LUMPED_TOC_SPLIT_RE = re.compile(
+    r"[\s\u3000]+(?=(?:第[一二三四五六七八九十百千0-9０-９]+[章話部節編]|プロローグ|エピローグ|序章|終章|番外編|外伝|あとがき|幕間|Interlude|Prologue|Epilogue|프롤로그|에필로그|제\s*\d+\s*[장화부절]))",
+    re.IGNORECASE,
+)
+
+
+def split_lumped_toc_text(plain: str) -> List[tuple]:
+    s = (plain or "").strip()
+    m = _LUMPED_TOC_HEAD_RE.match(s)
+    if not m:
+        return []
+    toc_head = m.group(1).strip()
+    rest = m.group(2).strip()
+    parts = [p.strip() for p in _LUMPED_TOC_SPLIT_RE.split(rest) if p.strip()]
+    if len(parts) < 2:
+        return []
+    out = [(toc_head, "toc_title")]
+    for part in parts:
+        out.append((part, "toc_entry"))
+    return out
+
+
+def split_lumped_toc_paragraphs(paragraphs: List[OCRParagraph]) -> List[OCRParagraph]:
+    if not paragraphs:
+        return paragraphs
+    out: List[OCRParagraph] = []
+    changed = False
+    for p in paragraphs:
+        parts = split_lumped_toc_text(p.plain_text)
+        if parts:
+            changed = True
+            for txt_part, role in parts:
+                out.append(
+                    OCRParagraph(
+                        spans=[TextSpan(txt_part, False)],
+                        is_scene_break=False,
+                        is_heading=False,
+                        heading_level=0,
+                        block_type=role,
+                        reading_order=len(out),
+                        is_toc_entry=(role == "toc_entry"),
+                        is_toc_candidate=False,
+                        is_bic_candidate=False,
+                    )
+                )
+        else:
+            p.reading_order = len(out)
+            out.append(p)
+    return out if changed else paragraphs

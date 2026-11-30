@@ -15,7 +15,7 @@ def is_retryable_review_error(exc: Exception) -> bool:
         "503", "unavailable", "high demand", "overloaded",
         "500", "502", "504", "internal",
         "429", "resource_exhausted", "rate limit", "quota", "too many requests",
-        "timeout", "timed out", "connection", "reset", "temporarily",
+        "timeout", "timed out", "connection", "reset", "temporarily", "broken pipe", "remoteprotocol", "eof", "ssl", "closed", "disconnect", "aborted",
         "empty", "비어", "expecting value", "unterminated", "json",
     )
     return any(tok in s for tok in tokens)
@@ -26,6 +26,21 @@ class ReviewBaseMixin:
         val = str((getattr(self, "extra_prompts", None) or {}).get(key, "") or "").strip()
         return f"\n[사용자 추가 요청사항]\n{val}\n" if val else ""
 
+    @staticmethod
+    def _unrestricted_safety_settings(types_mod):
+        try:
+            return [
+                types_mod.SafetySetting(category=cat, threshold=types_mod.HarmBlockThreshold.BLOCK_NONE)
+                for cat in (
+                    types_mod.HarmCategory.HARM_CATEGORY_HARASSMENT,
+                    types_mod.HarmCategory.HARM_CATEGORY_HATE_SPEECH,
+                    types_mod.HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT,
+                    types_mod.HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT,
+                )
+            ]
+        except Exception:
+            return None
+
     def _make_config(self, types_mod, temperature: float, max_output_tokens: int, schema: dict, thinking_level: str = "HIGH"):
         kwargs = {
             "temperature": temperature,
@@ -33,6 +48,9 @@ class ReviewBaseMixin:
             "response_mime_type": "application/json",
             "response_schema": schema,
         }
+        safety = self._unrestricted_safety_settings(types_mod)
+        if safety:
+            kwargs["safety_settings"] = safety
         model_l = (self.model_name or "").lower()
         lvl = thinking_level.upper()
         if hasattr(types_mod, "ThinkingConfig"):
@@ -41,7 +59,7 @@ class ReviewBaseMixin:
                     g3_lvl = "LOW" if lvl in ("1", "LOW", "MINIMAL") else lvl
                     kwargs["thinking_config"] = types_mod.ThinkingConfig(thinking_level=g3_lvl)
                 elif "gemini-2.5" in model_l:
-                    budget = 8192 if lvl == "HIGH" else (1024 if lvl in ("1", "LOW", "MINIMAL") else 2048)
+                    budget = 24576 if lvl == "HIGH" else (1024 if lvl in ("1", "LOW", "MINIMAL") else 2048)
                     kwargs["thinking_config"] = types_mod.ThinkingConfig(thinking_budget=budget)
             except Exception:
                 pass

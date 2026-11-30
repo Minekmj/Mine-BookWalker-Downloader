@@ -234,6 +234,57 @@ class StructureCheckWorkerMixin:
                         page_logs.setdefault(p_no, []).append(f"[최종 구조 검수] '{old_tg}' → '{new_tg}'로 변경했습니다.")
                         self.log.emit(f"[최종 구조 검수 자동 수정] p{p_no}: '{old_tg}' → '{new_tg}' ({dm.get('reason', '')})")
                 ent["paragraphs"] = paras
+        for pm in fixes.get("promote_chapters", []) or []:
+            if not isinstance(pm, dict):
+                continue
+            p_no = int(pm.get("page_no", 0) or 0)
+            target_t = _plain_key(str(pm.get("target_text", "") or ""))
+            ch_t = str(pm.get("chapter_title", "") or "").strip()
+            ent = by_page_audit.get(p_no)
+            if not ent or not ch_t:
+                continue
+            if ent.get("type") == "illustration":
+                if str(ent.get("chapter_title", "") or "").strip() != ch_t:
+                    ent["chapter_title"] = ch_t
+                    struct_applied += 1
+                    self.log.emit(f"[최종 구조 검수 장 승격(삽화)] p{p_no}: '{ch_t}' ({pm.get('reason', '')})")
+            elif ent.get("type") == "text":
+                paras = _ordered_paragraphs(ent.get("paragraphs", []))
+                matched = False
+                for pr in paras:
+                    pk = _plain_key(pr.plain_text)
+                    if target_t and (pk == target_t or pk.startswith(target_t) or target_t in pk):
+                        old_tg = self._paragraphs_to_editable_text([pr])
+                        pr.spans = [TextSpan(ch_t, True)]
+                        pr.is_heading = True
+                        pr.heading_level = 1
+                        pr.block_type = "chapter_heading"
+                        pr.is_toc_candidate = True
+                        pr.is_bic_candidate = False
+                        pr.is_scene_break = False
+                        new_tg = self._paragraphs_to_editable_text([pr])
+                        matched = True
+                        struct_applied += 1
+                        page_logs.setdefault(p_no, []).append(f"[최종 구조 검수 장 승격] '{old_tg}' → '{new_tg}'")
+                        self.log.emit(f"[최종 구조 검수 장 승격] p{p_no}: '{old_tg}' → '{new_tg}' ({pm.get('reason', '')})")
+                        break
+                if not matched:
+                    new_pr = OCRParagraph(
+                        spans=[TextSpan(ch_t, True)],
+                        is_heading=True,
+                        heading_level=1,
+                        block_type="chapter_heading",
+                        reading_order=0,
+                        is_toc_candidate=True,
+                    )
+                    paras.insert(0, new_pr)
+                    for idx_u, p_u in enumerate(paras):
+                        p_u.reading_order = idx_u
+                    struct_applied += 1
+                    page_logs.setdefault(p_no, []).append(f"[최종 구조 검수 장 삽입] '<title>{ch_t}</title>'")
+                    self.log.emit(f"[최종 구조 검수 장 삽입] p{p_no}: '<title>{ch_t}</title>' ({pm.get('reason', '')})")
+                ent["paragraphs"] = paras
+
         for rn in fixes.get("rename_chapters", []) or []:
             if not isinstance(rn, dict):
                 continue
@@ -250,16 +301,26 @@ class StructureCheckWorkerMixin:
                     self.log.emit(f"[최종 구조 검수 제목 수정] p{p_no}: '{new_t}' ({rn.get('reason', '')})")
             elif ent.get("type") == "text":
                 paras = _ordered_paragraphs(ent.get("paragraphs", []))
+                renamed = False
                 for pr in paras:
-                    if pr.is_heading and (not old_t or _plain_key(pr.plain_text) == old_t):
+                    is_cand = pr.is_heading or pr.is_toc_candidate or pr.block_type == "chapter_heading"
+                    pk = _plain_key(pr.plain_text)
+                    if (is_cand and (not old_t or pk == old_t or old_t in pk)) or (old_t and pk == old_t):
                         old_tg = self._paragraphs_to_editable_text([pr])
                         pr.spans = [TextSpan(new_t, pr.is_all_bold)]
+                        pr.is_heading = True
+                        pr.heading_level = 1
+                        pr.block_type = "chapter_heading"
+                        pr.is_toc_candidate = True
+                        pr.is_bic_candidate = False
                         new_tg = self._paragraphs_to_editable_text([pr])
+                        renamed = True
                         struct_applied += 1
                         page_logs.setdefault(p_no, []).append(f"[최종 구조 검수 제목 수정] '{old_tg}' → '{new_tg}'로 변경했습니다.")
                         self.log.emit(f"[최종 구조 검수 제목 수정] p{p_no}: '{old_tg}' → '{new_tg}' ({rn.get('reason', '')})")
                         break
-                ent["paragraphs"] = paras
+                if renamed:
+                    ent["paragraphs"] = paras
         drop_pages = set()
         dup_fp_pages = {p for pair in (duplicate_fingerprints or []) for p in pair}
         for rm in fixes.get("remove_duplicate_pages", []) or []:
@@ -366,6 +427,10 @@ class StructureCheckWorkerMixin:
                 ent.pop("chapter_title", None)
                 struct_applied += 1
                 self.log.emit(f"[최종 구조 검수 삽화 장 해제] p{p_no} ({fi.get('reason', '')})")
+            elif act == "set_chapter_title" and ch_t:
+                ent["chapter_title"] = ch_t
+                struct_applied += 1
+                self.log.emit(f"[최종 구조 검수 삽화 장 설정] p{p_no}: '{ch_t}' ({fi.get('reason', '')})")
             elif act == "remove":
                 drop_pages.add(p_no)
                 struct_applied += 1

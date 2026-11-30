@@ -52,17 +52,31 @@ class GeminiKeyPool:
         self._output_tokens = 0
         self._total_tokens = 0
         self._requests = 0
+        self._on_usage_change = None
+        self._slots = [
+            _KeySlot(index=i, api_key=k, client=self._build_client(k), timestamps=deque())
+            for i, k in enumerate(api_keys)
+        ]
+
+    @staticmethod
+    def _build_client(api_key: str):
+        from google import genai
+        from google.genai import types
         try:
-            http_opts = types.HttpOptions(timeout=90000)
-            self._slots = [
-                _KeySlot(index=i, api_key=k, client=genai.Client(api_key=k, http_options=http_opts), timestamps=deque())
-                for i, k in enumerate(api_keys)
-            ]
+            return genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=300000))
         except Exception:
-            self._slots = [
-                _KeySlot(index=i, api_key=k, client=genai.Client(api_key=k), timestamps=deque())
-                for i, k in enumerate(api_keys)
-            ]
+            return genai.Client(api_key=api_key)
+
+    @staticmethod
+    def _is_connection_error(exc: Exception) -> bool:
+        s = str(exc).lower()
+        return any(
+            tok in s
+            for tok in (
+                "timeout", "timed out", "connection", "reset", "broken pipe",
+                "remoteprotocol", "eof", "ssl", "closed", "disconnect", "aborted",
+            )
+        )
 
     def slot_count(self) -> int:
         return len(self._slots)
@@ -172,6 +186,11 @@ class GeminiKeyPool:
         cooldown = 0.0
         with self._usage_lock:
             self._requests += 1
+        if callable(self._on_usage_change):
+            try:
+                self._on_usage_change(self.get_usage())
+            except Exception:
+                pass
         try:
             req_kwargs = dict(kwargs)
             model_name = str(req_kwargs.get("model", "") or "")
@@ -213,6 +232,20 @@ class GeminiKeyPool:
                     self._total_tokens += est_in
             if _is_rate_limit_error(exc):
                 cooldown = _parse_retry_delay_sec(exc)
+            elif self._is_connection_error(exc):
+                cooldown = 3.0
+                try:
+                    slot.client = self._build_client(slot.api_key)
+                    slot.prompt_caches.clear()
+                except Exception:
+                    pass
+            elif any(tok in str(exc).lower() for tok in ("503", "500", "502", "504", "unavailable", "overloaded")):
+                cooldown = 3.0
             raise
         finally:
             self.release(slot, cooldown_sec=cooldown)
+            if callable(self._on_usage_change):
+                try:
+                    self._on_usage_change(self.get_usage())
+                except Exception:
+                    pass

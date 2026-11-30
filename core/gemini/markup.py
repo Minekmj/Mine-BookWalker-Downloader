@@ -133,12 +133,22 @@ def split_merged_paragraph_lines(raw_text: str) -> List[str]:
     return result
 
 
-def extract_tagged_segments(raw_text: str) -> List[Tuple[str, str]]:
+def _split_physical_lines(raw_text: str) -> List[str]:
+    out: List[str] = []
+    for raw_line in raw_text.splitlines():
+        cleaned = raw_line.strip()
+        if cleaned and cleaned not in ("<b></b>", "<b>", "</b>"):
+            out.append(cleaned)
+    return out
+
+
+def extract_tagged_segments(raw_text: str, split_inline: bool = False) -> List[Tuple[str, str]]:
     if not raw_text:
         return []
     low = raw_text.lower()
     if "<title" not in low and "<bic" not in low and "<ft" not in low and "<toc_title" not in low and "<toc_entry" not in low:
-        return [(line, "") for line in split_merged_paragraph_lines(raw_text)]
+        lines = split_merged_paragraph_lines(raw_text) if split_inline else _split_physical_lines(raw_text)
+        return [(line, "") for line in lines]
     segments: List[Tuple[str, str]] = []
     pos = 0
     in_bold = False
@@ -148,7 +158,7 @@ def extract_tagged_segments(raw_text: str) -> List[Tuple[str, str]]:
             clean_before = strip_structure_tags(before)
             for tag_m in _BOLD_TAG_TOKEN_RE.finditer(clean_before):
                 in_bold = not tag_m.group(1).lower().startswith("</")
-            for line in split_merged_paragraph_lines(clean_before):
+            for line in (split_merged_paragraph_lines(clean_before) if split_inline else _split_physical_lines(clean_before)):
                 segments.append((line, ""))
         raw_tag = match.group(1).lower()
         seg_tag = raw_tag if raw_tag in ("bic", "toc_title", "toc_entry") else "title"
@@ -166,7 +176,7 @@ def extract_tagged_segments(raw_text: str) -> List[Tuple[str, str]]:
     tail = raw_text[pos:]
     if tail:
         clean_tail = strip_structure_tags(tail)
-        for line in split_merged_paragraph_lines(clean_tail):
+        for line in (split_merged_paragraph_lines(clean_tail) if split_inline else _split_physical_lines(clean_tail)):
             segments.append((line, ""))
     return segments
 
@@ -210,7 +220,7 @@ def _is_transient_gemini_error(exc: Exception) -> bool:
         for tok in (
             "503", "unavailable", "high demand", "overloaded",
             "500", "502", "504", "internal",
-            "timeout", "timed out", "connection", "reset", "temporarily",
+            "timeout", "timed out", "connection", "reset", "temporarily", "broken pipe", "remoteprotocol", "eof", "ssl", "closed", "disconnect", "aborted",
             "empty", "비어",
         )
     )

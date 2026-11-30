@@ -8,7 +8,8 @@ from core.export.epub.text_utils import _clean_ruby, _plain_key
 from core.export.exporters import export_light_novel, save_ocr_backup
 from core.gemini import parse_inline_bold_spans
 from core.gemini.markup import strip_structure_tags
-from core.ocr import OCRParagraph, TextSpan, is_scene_break_text
+from core.ocr import OCRParagraph, TextSpan, is_scene_break_text, merge_consecutive_special_paragraphs
+from ui.workers.review.content_check import apply_review_commands, format_commands_ko
 
 
 class MissingTocWorkerMixin:
@@ -44,18 +45,19 @@ class MissingTocWorkerMixin:
         title = item["chapter_title"]
         para_idx = item["para_index"]
         need_reocr = item["need_full_reocr"]
+        commands = list(item.get("commands", []) or [])
         raw_paras = item["paragraphs"]
         if title in remaining_titles:
             remaining_titles.remove(title)
 
         ent = by_page.get(p_no)
-        if ent is not None and ent.get("type") == "illustration" and not (need_reocr and len(raw_paras) >= 2):
+        if ent is not None and ent.get("type") == "illustration":
             ent["chapter_title"] = title
             self.log.emit(f"[누락 목차 이미지 장 분할] p{p_no}: '{title}'" + (f" ({item['reason']})" if item.get("reason") else ""))
             return ordered, True
 
-        existing_paras = _ordered_paragraphs(ent.get("paragraphs", [])) if (ent is not None and ent.get("type") == "text") else []
-        if (ent is None or (need_reocr and (ent.get("type") != "text" or len(raw_paras) >= len(existing_paras)))) and raw_paras:
+        cmd_descs = []
+        if (ent is None or ent.get("type") != "text") and raw_paras:
             new_paras = []
             has_title_in_paras = False
             t_key = _plain_key(title)
@@ -105,38 +107,102 @@ class MissingTocWorkerMixin:
                 by_page[p_no] = new_ent
         elif ent is not None and ent.get("type") == "text":
             paras = _ordered_paragraphs(ent.get("paragraphs", []))
-            if any(p.is_toc_candidate and (_plain_key(p.plain_text) == _plain_key(title) or _plain_key(p.plain_text) in _plain_key(title)) for p in paras):
+            t_key = _plain_key(title)
+            if commands:
+                old_text = self._paragraphs_to_editable_text(paras)
+                prev_ent = by_page.get(p_no - 1)
+                next_ent = by_page.get(p_no + 1)
+                prev_txt = self._paragraphs_to_editable_text(prev_ent.get("paragraphs", [])) if prev_ent and prev_ent.get("type") == "text" else ""
+                next_txt = self._paragraphs_to_editable_text(next_ent.get("paragraphs", [])) if next_ent and next_ent.get("type") == "text" else ""
+                new_text, cmd_descs, _ = apply_review_commands(old_text, commands, prev_txt, next_txt, allowed_funcs={"plus", "replace"})
+                if cmd_descs and new_text:
+                    prev_heading_map = {
+                        _plain_key(p.plain_text): (p.is_heading, p.heading_level, p.block_type, p.is_toc_candidate, p.is_bic_candidate, p.is_toc_entry)
+                        for p in paras
+                        if p.plain_text.strip()
+                    }
+                    new_paras = self._editable_text_to_paragraphs(new_text)
+                    for np_obj in new_paras:
+                        if np_obj.is_toc_candidate and not np_obj.is_heading:
+                            np_obj.is_heading = True
+                            np_obj.heading_level = 1
+                            np_obj.block_type = "chapter_heading"
+                        elif np_obj.is_bic_candidate and not np_obj.is_heading:
+                            np_obj.is_heading = True
+                            np_obj.heading_level = 2
+                            np_obj.block_type = "divider"
+                        k = _plain_key(np_obj.plain_text)
+                        if k in prev_heading_map:
+                            ih, hl, bt, itc, ibc, ite = prev_heading_map[k]
+                            if ih and not np_obj.is_heading:
+                                np_obj.is_heading = ih
+                                np_obj.heading_level = hl
+                                np_obj.block_type = bt
+                            if itc and not np_obj.is_bic_candidate:
+                                np_obj.is_toc_candidate = True
+                            if ibc and not np_obj.is_toc_candidate:
+                                np_obj.is_bic_candidate = True
+                            if ite:
+                                np_obj.is_toc_entry = True
+                                np_obj.block_type = bt
+                    paras = new_paras
+
+            matched_heading = any(
+                p.is_toc_candidate and (_plain_key(p.plain_text) == t_key or (t_key and t_key in _plain_key(p.plain_text)))
+                for p in paras
+            )
+            if matched_heading and not cmd_descs:
                 return ordered, False
-            if 0 <= para_idx < len(paras):
-                tp = paras[para_idx]
-                tp.is_toc_entry = False
-                tp.is_scene_break = False
-                tp.is_heading = True
-                tp.heading_level = 1
-                tp.block_type = "chapter_heading"
-                tp.is_toc_candidate = True
-                tp.is_bic_candidate = False
-                tp.spans = [TextSpan(title, tp.is_all_bold)]
-                ent["paragraphs"] = paras
-            else:
-                paras.insert(
-                    0,
-                    OCRParagraph(
-                        spans=[TextSpan(title, True)],
-                        is_heading=True,
-                        heading_level=1,
-                        block_type="chapter_heading",
-                        reading_order=0,
-                        is_toc_candidate=True,
-                    ),
-                )
-                for idx_u, p_u in enumerate(paras):
-                    p_u.reading_order = idx_u
-                ent["paragraphs"] = paras
+            if not matched_heading:
+                if cmd_descs:
+                    for p in paras:
+                        pk = _plain_key(p.plain_text)
+                        if pk == t_key or (t_key and t_key in pk):
+                            p.is_toc_entry = False
+                            p.is_scene_break = False
+                            p.is_heading = True
+                            p.heading_level = 1
+                            p.block_type = "chapter_heading"
+                            p.is_toc_candidate = True
+                            p.is_bic_candidate = False
+                            matched_heading = True
+                            break
+                if not matched_heading:
+                    if 0 <= para_idx < len(paras) and (_plain_key(paras[para_idx].plain_text) == t_key or _plain_key(paras[para_idx].plain_text) in t_key or t_key in _plain_key(paras[para_idx].plain_text)):
+                        tp = paras[para_idx]
+                        tp.is_toc_entry = False
+                        tp.is_scene_break = False
+                        tp.is_heading = True
+                        tp.heading_level = 1
+                        tp.block_type = "chapter_heading"
+                        tp.is_toc_candidate = True
+                        tp.is_bic_candidate = False
+                        tp.spans = [TextSpan(title, tp.is_all_bold)]
+                    else:
+                        paras.insert(
+                            0,
+                            OCRParagraph(
+                                spans=[TextSpan(title, True)],
+                                is_heading=True,
+                                heading_level=1,
+                                block_type="chapter_heading",
+                                reading_order=0,
+                                is_toc_candidate=True,
+                            ),
+                        )
+                        for idx_u, p_u in enumerate(paras):
+                            p_u.reading_order = idx_u
+            ent["paragraphs"] = paras
 
         cur_ent = by_page.get(p_no)
         if cur_ent and cur_ent.get("type") == "text":
-            self.page_status.emit(p_no, "성공", f"[누락 목차 복구] '<title>{title}</title>' 추가", self._paragraphs_to_editable_text(cur_ent.get("paragraphs", [])))
+            if cmd_descs:
+                self.page_commands.emit(p_no, list(cmd_descs))
+                reason_ko = format_commands_ko(cmd_descs)
+                log_msg = f"[누락 목차 복구] {reason_ko}" if reason_ko else f"[누락 목차 복구] '<title>{title}</title>' 추가"
+            else:
+                log_msg = f"[누락 목차 복구] '<title>{title}</title>' 추가"
+            self.page_status.emit(p_no, "성공", log_msg, self._paragraphs_to_editable_text(cur_ent.get("paragraphs", [])))
         self.log.emit(f"[누락 목차 이미지 복구] p{p_no}: '{title}'" + (f" ({item['reason']})" if item.get("reason") else ""))
         return ordered, True
 
@@ -165,6 +231,51 @@ class MissingTocWorkerMixin:
                     break
 
         missing_indices = [idx for idx in range(len(toc_titles)) if idx not in anchor_page_by_toc_idx]
+        if not missing_indices:
+            return ordered, chapters
+
+        local_promoted = 0
+        still_missing = []
+        for m_idx in missing_indices:
+            t_title, t_full_key, t_suffix_key = toc_titles[m_idx]
+            found_local = False
+            for entry in ordered:
+                if entry.get("type") != "text":
+                    continue
+                p_no = int(entry.get("page_no", 0))
+                paras = _ordered_paragraphs(entry.get("paragraphs", []))
+                if is_printed_toc_page(paras):
+                    continue
+                for pr in paras:
+                    pk = _plain_key(pr.plain_text)
+                    if not pk:
+                        continue
+                    is_match = (pk == t_full_key) or (t_suffix_key and len(t_suffix_key) >= 3 and (pk == t_suffix_key or pk.endswith(t_suffix_key)))
+                    if not is_match:
+                        continue
+                    if not pr.is_toc_candidate:
+                        pr.is_toc_entry = False
+                        pr.is_scene_break = False
+                        pr.is_heading = True
+                        pr.heading_level = 1
+                        pr.block_type = "chapter_heading"
+                        pr.is_toc_candidate = True
+                        pr.is_bic_candidate = False
+                        local_promoted += 1
+                        self.page_status.emit(p_no, "성공", f"[누락 목차 복구] '<title>{t_title}</title>' 태그 승격", self._paragraphs_to_editable_text(paras))
+                    anchor_page_by_toc_idx[m_idx] = p_no
+                    found_local = True
+                    break
+                if found_local:
+                    break
+            if not found_local:
+                still_missing.append(m_idx)
+        missing_indices = still_missing
+        if local_promoted > 0:
+            ordered = deduplicate_entries(sorted(ordered, key=lambda entry: int(entry.get("page_no", 0))))
+            save_ocr_backup(backup_dir, ordered)
+            _, chapters = export_light_novel(DIR_OUT, epub_path.stem, ordered, epub_path, self.opts.save_txt_folder, True, design)
+            self.chapters_updated.emit([c.title for c in chapters if c.title])
         if not missing_indices:
             return ordered, chapters
 
@@ -228,7 +339,7 @@ class MissingTocWorkerMixin:
                     paras = _ordered_paragraphs(ent.get("paragraphs", []))
                     if is_printed_toc_page(paras):
                         continue
-                    range_meta.append({"page_no": p_no, "type": "text", "para_count": len(paras), "first_lines": [_clean_ruby(p.plain_text).strip()[:60] for p in paras[:4]]})
+                    range_meta.append({"page_no": p_no, "type": "text", "para_count": len(paras), "lines": self._paragraphs_to_line_dict(paras)})
 
             remaining_titles = list(m_titles)
             if not img_batches:

@@ -31,10 +31,25 @@ class MissingTocMixin:
                             "chapter_title": {"type": "STRING"},
                             "para_index": {"type": "INTEGER"},
                             "need_full_reocr": {"type": "BOOLEAN"},
+                            "commands": {
+                                "type": "ARRAY",
+                                "items": {
+                                    "type": "OBJECT",
+                                    "properties": {
+                                        "func": {"type": "STRING"},
+                                        "A": {"type": "STRING"},
+                                        "B": {"type": "STRING"},
+                                        "C": {"type": "INTEGER"},
+                                        "T": {"type": "STRING"},
+                                        "D": {"type": "STRING"},
+                                    },
+                                    "required": ["func", "A", "B", "C", "T"],
+                                },
+                            },
                             "paragraphs": {"type": "ARRAY", "items": {"type": "STRING"}},
                             "reason": {"type": "STRING"},
                         },
-                        "required": ["page_no", "chapter_title", "para_index", "need_full_reocr", "paragraphs", "reason"],
+                        "required": ["page_no", "chapter_title", "para_index", "need_full_reocr", "commands", "paragraphs", "reason"],
                     },
                 }
             },
@@ -103,6 +118,9 @@ class MissingTocMixin:
                 continue
             if not has_hangul_source and _HANGUL_RE.search(title):
                 continue
+            raw_cmds = [c for c in (item.get("commands", []) or []) if isinstance(c, dict)]
+            if not has_hangul_source and any(_HANGUL_RE.search(str(c.get("B", "") or "")) for c in raw_cmds):
+                continue
             raw_paras = [str(p).strip() for p in (item.get("paragraphs", []) or []) if str(p).strip()]
             if not has_hangul_source and any(_HANGUL_RE.search(p) for p in raw_paras):
                 continue
@@ -112,6 +130,7 @@ class MissingTocMixin:
                 "chapter_title": title,
                 "para_index": max(0, para_index),
                 "need_full_reocr": bool(item.get("need_full_reocr", False)),
+                "commands": raw_cmds,
                 "paragraphs": raw_paras,
                 "reason": str(item.get("reason", "")).strip(),
             })

@@ -49,6 +49,19 @@ class StructureAuditMixin:
                                 "required": ["page_no", "text", "to_section", "reason"],
                             },
                         },
+                        "promote_chapters": {
+                            "type": "ARRAY",
+                            "items": {
+                                "type": "OBJECT",
+                                "properties": {
+                                    "page_no": {"type": "INTEGER"},
+                                    "target_text": {"type": "STRING"},
+                                    "chapter_title": {"type": "STRING"},
+                                    "reason": {"type": "STRING"},
+                                },
+                                "required": ["page_no", "target_text", "chapter_title", "reason"],
+                            },
+                        },
                         "rename_chapters": {
                             "type": "ARRAY",
                             "items": {
@@ -112,6 +125,7 @@ class StructureAuditMixin:
                     },
                     "required": [
                         "demote_headings",
+                        "promote_chapters",
                         "rename_chapters",
                         "edit_paragraphs",
                         "fix_illustrations",

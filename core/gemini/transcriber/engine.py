@@ -16,7 +16,7 @@ from core.gemini.review import ReviewMixin
 from core.gemini.schema import TRANSCRIBE_SCHEMA
 from core.gemini.transcriber.models import GeminiPageResult, ImageOrLoader
 import re
-from core.gemini.transcriber.parser import parse_line_dict_paragraphs, parse_page_paragraphs
+from core.gemini.transcriber.parser import parse_line_dict_paragraphs, parse_line_list_paragraphs, parse_page_paragraphs
 from core.gemini.transcriber.split_helper import split_page_image_safe
 
 
@@ -92,7 +92,7 @@ class GeminiTranscriber(ReviewMixin):
             contents.append(f"### IMAGE {seq_idx} (page_no={page_no}) ###")
             contents.append(
                 types.Part.from_bytes(
-                    data=_make_labeled_png_bytes(img, seq_idx, page_no),
+                    data=_make_labeled_png_bytes(img, seq_idx, page_no, total_count=len(batch)),
                     mime_type="image/png",
                 )
             )
@@ -100,12 +100,12 @@ class GeminiTranscriber(ReviewMixin):
 
         if self.language == "ja":
             contents.append(
-                "各画像を1枚ずつ完全に独立して文字起こしし、{\"page<page_no>\": {\"1\": \"...\", \"2\": \"...\"}} 形式のJSONのみで返してください（他画像との連結禁止）：\n"
+                "各画像を1枚ずつ完全に独立して文字起こしし、{\"page<page_no>\": [\"...\", \"...\"]} 形式の単純なJSON配列のみで返してください（他画像との連結禁止）：\n"
                 + "\n".join(mapping_desc)
             )
         else:
             contents.append(
-                "Transcribe each image independently into {\"page<page_no>\": {\"1\": \"...\", \"2\": \"...\"}} JSON:\n"
+                "Transcribe each image independently into {\"page<page_no>\": [\"...\", \"...\"]} JSON:\n"
                 + "\n".join(mapping_desc)
             )
 
@@ -146,13 +146,22 @@ class GeminiTranscriber(ReviewMixin):
                 )
         elif isinstance(data, dict):
             for key, val in data.items():
-                m = re.search(r"(\d+)", str(key))
-                if not m or not isinstance(val, dict):
+                if not isinstance(val, (dict, list)):
                     continue
-                p_no = int(m.group(1))
-                if p_no not in expected_set:
+                k_str = str(key).strip()
+                m_page = re.fullmatch(r"page\s*(\d+)", k_str, re.IGNORECASE)
+                m_img = re.fullmatch(r"(?:image|img)\s*#?\s*(\d+)", k_str, re.IGNORECASE)
+                if m_page:
+                    p_no = int(m_page.group(1))
+                elif m_img:
+                    p_no = seq_to_pno.get(int(m_img.group(1)), -1)
+                elif k_str.isdigit():
+                    p_no = int(k_str)
+                else:
                     continue
-                para_objs = parse_line_dict_paragraphs(val, p_no, self.language)
+                if p_no not in expected_set or p_no in parsed_map:
+                    continue
+                para_objs = parse_line_list_paragraphs(val, p_no, self.language) if isinstance(val, list) else parse_line_dict_paragraphs(val, p_no, self.language)
                 parsed_map[p_no] = GeminiPageResult(
                     page_no=p_no,
                     paragraphs=para_objs,
@@ -160,6 +169,20 @@ class GeminiTranscriber(ReviewMixin):
                     used_model=model_to_use,
                     ink_ratio=ink_ratios.get(p_no, -1.0),
                 )
+
+        if len(parsed_map) >= 2:
+            seen_norm = {}
+            dup_pages = set()
+            for p_no in sorted(parsed_map):
+                norm = "".join("".join(pr.plain_text.split()) for pr in parsed_map[p_no].paragraphs)
+                if len(norm) >= 40:
+                    if norm in seen_norm:
+                        dup_pages.add(p_no)
+                        dup_pages.add(seen_norm[norm])
+                    else:
+                        seen_norm[norm] = p_no
+            for dp in dup_pages:
+                parsed_map.pop(dp, None)
 
         return parsed_map
 

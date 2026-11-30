@@ -5,8 +5,8 @@ from typing import Callable, Dict, List, Optional
 
 from PIL import Image
 
-from core.gemini.markup import _is_json_parse_error
-from core.gemini.prompts import CONTENT_REVIEW_PROMPT_TEMPLATE, PAGE_CHECK_PROMPT, PAGE_ORDER_LINEBREAK_PROMPT, PLUS_POSITION_VERIFY_PROMPT, VERIFY_REVIEW_COMMANDS_PROMPT
+from core.gemini.markup import _is_empty_response_error, _is_json_parse_error
+from core.gemini.prompts import CHANGE_ORDER_VERIFY_PROMPT, CONTENT_REVIEW_PROMPT_TEMPLATE, PAGE_CHECK_PROMPT, PAGE_ORDER_LINEBREAK_PROMPT, PLUS_POSITION_VERIFY_PROMPT, VERIFY_REVIEW_COMMANDS_PROMPT
 from core.gemini.review.base import _HANGUL_RE, is_retryable_review_error
 
 
@@ -47,7 +47,7 @@ class ContentReviewMixin:
         }
         check_names = {
             "ocr": "明らかなOCR誤字・脱字の修正",
-            "paragraphs": "連結された段落・セリフ・見出しの改行(\\n)復元",
+            "paragraphs": "画像上の物理的な1行＝1IDの順序・改行位置一致確認（複数行の連結・統合は絶対禁止）",
             "headings": "章見出しと小見出しの確認",
             "toc": "目次項目と本文見出しの一致確認",
             "duplicates": "同一page_no内部のみの明らかな重複出力削除",
@@ -94,16 +94,20 @@ class ContentReviewMixin:
                     page_obj["needs_paragraph_split"] = True
                 if page.get("previous_error"):
                     page_obj["previous_error"] = page["previous_error"]
-                for k, v in page.items():
-                    if str(k).startswith("result"):
-                        page_obj[k] = v
+                if page.get("previous_commands"):
+                    page_obj["previous_commands"] = page["previous_commands"]
                 wrapped = {f"page{p_no}": page_obj}
                 contents.append(f"### PAGE {p_no} ###\n" + json.dumps(wrapped, ensure_ascii=False, separators=(",", ":")))
                 if original_loader is not None and p_no > 0:
                     img = original_loader(p_no)
                     if img is not None:
                         thumb = img.convert("RGB")
-                        thumb.thumbnail((1100, 1400), Image.Resampling.LANCZOS)
+                        if thumb.width > thumb.height * 1.3:
+                            if thumb.height > 1400:
+                                r = 1400.0 / thumb.height
+                                thumb = thumb.resize((max(1, int(round(thumb.width * r))), 1400), Image.Resampling.LANCZOS)
+                        else:
+                            thumb.thumbnail((1100, 1400), Image.Resampling.LANCZOS)
                         buf = io.BytesIO()
                         thumb.save(buf, format="JPEG", quality=85, optimize=True)
                         contents.append(types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg"))
@@ -113,6 +117,9 @@ class ContentReviewMixin:
                 "max_output_tokens": 32768,
                 "response_mime_type": "application/json",
             }
+            safety = self._unrestricted_safety_settings(types)
+            if safety:
+                cfg_kwargs["safety_settings"] = safety
             if hasattr(types, "ThinkingConfig"):
                 try:
                     ml = (self.model_name or "").lower()
@@ -131,7 +138,7 @@ class ContentReviewMixin:
                     log_cb=log_cb,
                     label=label,
                     fast_fail_on_json_error=len(payload) > 1,
-                    fast_fail_on_empty_streak=2 if len(payload) > 1 else 0,
+                    fast_fail_on_empty_streak=1 if len(payload) > 1 else 2,
                 )
                 if not isinstance(data, dict):
                     return {"corrections": [], "issues": []}
@@ -149,31 +156,33 @@ class ContentReviewMixin:
                 for k, v in (src_map or {}).items():
                     if str(k) in ("explain", "issues"):
                         continue
+                    cmds = v.get("commands") if isinstance(v, dict) else (v if isinstance(v, list) else None)
+                    if not isinstance(cmds, list) or not cmds:
+                        continue
                     m_p = _re.search(r"(\d+)", str(k))
                     if not m_p:
                         continue
                     p_num = int(m_p.group(1))
-                    cmds = v.get("commands") if isinstance(v, dict) else (v if isinstance(v, list) else None)
-                    if isinstance(cmds, list) and cmds:
-                        parsed_corrs.append({"page_no": p_num, "commands": cmds, "reason": explain_by_page.get(p_num, "")})
+                    parsed_corrs.append({"page_no": p_num, "commands": cmds, "reason": explain_by_page.get(p_num, "")})
                 return {"corrections": parsed_corrs, "issues": list(data.get("issues", []) or [])}
             except InterruptedError:
                 raise
             except Exception as exc:
-                if len(payload) > 1 and (_is_json_parse_error(exc) or is_retryable_review_error(exc)):
+                if len(payload) > 1 and (_is_empty_response_error(exc) or _is_json_parse_error(exc) or is_retryable_review_error(exc)):
                     mid = len(payload) // 2
                     if log_cb:
-                        log_cb(f"[{label}] 문자열/변환 오류로 분할 재시도 ({len(payload)} -> {mid} + {len(payload) - mid}): {exc}")
+                        reason_lbl = "응답 없음으로 분할 재시도" if _is_empty_response_error(exc) else "문자열/변환 오류로 분할 재시도"
+                        log_cb(f"[{label}] {reason_lbl} ({len(payload)} -> {mid} + {len(payload) - mid}): {exc}")
                     left = run_payload_resilient(payload[:mid], f"{label}-1")
                     right = run_payload_resilient(payload[mid:], f"{label}-2")
                     return {
                         "corrections": list(left.get("corrections", []) or []) + list(right.get("corrections", []) or []),
                         "issues": list(left.get("issues", []) or []) + list(right.get("issues", []) or []),
                     }
-                if len(payload) == 1 and _is_json_parse_error(exc):
+                if len(payload) == 1 and (_is_json_parse_error(exc) or _is_empty_response_error(exc)):
                     p_no = payload[0].get("page_no", "?")
                     if log_cb:
-                        log_cb(f"[내용 검수 건너뜀] p{p_no}: JSON 파싱 오류로 원문 유지 ({exc})")
+                        log_cb(f"[내용 검수 건너뜀] p{p_no}: 빈 응답/파싱 오류로 원문 유지 ({exc})")
                     return {"corrections": [], "issues": []}
                 raise
 
@@ -293,9 +302,9 @@ class ContentReviewMixin:
         key_cap = max(1, self.pool.slot_count() * 2) if hasattr(self.pool, "slot_count") else 2
         workers = max(1, min(key_cap, int(max_concurrent), len(batches)))
 
-        def run_verify_batch(b_idx: int, batch: List[Dict]) -> set:
+        def run_verify_resilient(sub_batch: List[Dict], label: str) -> set:
             contents = ["DATA:"]
-            for item in batch:
+            for item in sub_batch:
                 p_no = int(item["page_no"])
                 cmd_lines = [
                     f"<{c['id']}> func={c['func']} A={json.dumps(c.get('A',''), ensure_ascii=False)} B={json.dumps(c.get('B',''), ensure_ascii=False)} T={json.dumps(c.get('T',''), ensure_ascii=False)} D={json.dumps(c.get('D',''), ensure_ascii=False)} C={c.get('C',1)}"
@@ -308,26 +317,48 @@ class ContentReviewMixin:
                     img = original_loader(p_no)
                     if img is not None:
                         thumb = img.convert("RGB")
-                        thumb.thumbnail((1100, 1400), Image.Resampling.LANCZOS)
+                        if thumb.width > thumb.height * 1.3:
+                            if thumb.height > 1400:
+                                r = 1400.0 / thumb.height
+                                thumb = thumb.resize((max(1, int(round(thumb.width * r))), 1400), Image.Resampling.LANCZOS)
+                        else:
+                            thumb.thumbnail((1100, 1400), Image.Resampling.LANCZOS)
                         buf = io.BytesIO()
                         thumb.save(buf, format="JPEG", quality=85, optimize=True)
                         contents.append(types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg"))
             config = self._make_config(types, 0.2, 8192, schema, "HIGH")
             if hasattr(config, "model_copy"):
                 config = config.model_copy(update={"system_instruction": prompt})
-            data = self._generate_json_with_retry(
-                contents=contents,
-                config=config,
-                cancelled_fn=cancelled_fn,
-                log_cb=log_cb,
-                label=f"수정 명령 체크 {b_idx + 1}/{len(batches)}",
-                max_attempts=5,
-            )
+            try:
+                data = self._generate_json_with_retry(
+                    contents=contents,
+                    config=config,
+                    cancelled_fn=cancelled_fn,
+                    log_cb=log_cb,
+                    label=label,
+                    max_attempts=5,
+                    fast_fail_on_json_error=len(sub_batch) > 1,
+                    fast_fail_on_empty_streak=1 if len(sub_batch) > 1 else 2,
+                )
+            except InterruptedError:
+                raise
+            except Exception as exc:
+                if len(sub_batch) > 1 and (_is_empty_response_error(exc) or _is_json_parse_error(exc) or is_retryable_review_error(exc)):
+                    mid = len(sub_batch) // 2
+                    if log_cb:
+                        log_cb(f"[{label}] 응답 오류로 분할 재시도 ({len(sub_batch)} -> {mid} + {len(sub_batch) - mid}): {exc}")
+                    return run_verify_resilient(sub_batch[:mid], f"{label}-1") | run_verify_resilient(sub_batch[mid:], f"{label}-2")
+                if len(sub_batch) == 1 and (_is_empty_response_error(exc) or _is_json_parse_error(exc)):
+                    return set()
+                raise
             if not isinstance(data, dict):
                 return set()
             if str(data.get("result", "")).strip().lower() == "none":
                 return set()
             return {str(x).strip().lstrip("<").rstrip(">") for x in (data.get("reject", []) or []) if str(x).strip()}
+
+        def run_verify_batch(b_idx: int, batch: List[Dict]) -> set:
+            return run_verify_resilient(batch, f"수정 명령 체크 {b_idx + 1}/{len(batches)}")
 
         done_count = 0
         ex = ThreadPoolExecutor(max_workers=workers)
@@ -399,9 +430,9 @@ class ContentReviewMixin:
         choices_by_id: Dict[str, Dict] = {}
         done_count = 0
 
-        def run_plus_batch(b_idx: int, batch: List[Dict]) -> List[Dict]:
+        def run_plus_resilient(sub_batch: List[Dict], label: str) -> List[Dict]:
             contents = ["DATA:"]
-            for item in batch:
+            for item in sub_batch:
                 p_no = int(item["page_no"])
                 contents.append(
                     f"### PAGE {p_no} ###\n" + json.dumps(item["candidates"], ensure_ascii=False)
@@ -410,24 +441,46 @@ class ContentReviewMixin:
                     img = original_loader(p_no)
                     if img is not None:
                         thumb = img.convert("RGB")
-                        thumb.thumbnail((1100, 1400), Image.Resampling.LANCZOS)
+                        if thumb.width > thumb.height * 1.3:
+                            if thumb.height > 1400:
+                                r = 1400.0 / thumb.height
+                                thumb = thumb.resize((max(1, int(round(thumb.width * r))), 1400), Image.Resampling.LANCZOS)
+                        else:
+                            thumb.thumbnail((1100, 1400), Image.Resampling.LANCZOS)
                         buf = io.BytesIO()
                         thumb.save(buf, format="JPEG", quality=85, optimize=True)
                         contents.append(types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg"))
             config = self._make_config(types, float(temperature), 8192, schema, "HIGH")
             if hasattr(config, "model_copy"):
                 config = config.model_copy(update={"system_instruction": PLUS_POSITION_VERIFY_PROMPT})
-            data = self._generate_json_with_retry(
-                contents=contents,
-                config=config,
-                cancelled_fn=cancelled_fn,
-                log_cb=log_cb,
-                label=f"{label_prefix} {b_idx + 1}/{total_batches}",
-                max_attempts=5,
-            )
+            try:
+                data = self._generate_json_with_retry(
+                    contents=contents,
+                    config=config,
+                    cancelled_fn=cancelled_fn,
+                    log_cb=log_cb,
+                    label=label,
+                    max_attempts=5,
+                    fast_fail_on_json_error=len(sub_batch) > 1,
+                    fast_fail_on_empty_streak=1 if len(sub_batch) > 1 else 2,
+                )
+            except InterruptedError:
+                raise
+            except Exception as exc:
+                if len(sub_batch) > 1 and (_is_empty_response_error(exc) or _is_json_parse_error(exc) or is_retryable_review_error(exc)):
+                    mid = len(sub_batch) // 2
+                    if log_cb:
+                        log_cb(f"[{label}] 응답 오류로 분할 재시도 ({len(sub_batch)} -> {mid} + {len(sub_batch) - mid}): {exc}")
+                    return run_plus_resilient(sub_batch[:mid], f"{label}-1") + run_plus_resilient(sub_batch[mid:], f"{label}-2")
+                if len(sub_batch) == 1 and (_is_empty_response_error(exc) or _is_json_parse_error(exc)):
+                    return []
+                raise
             if not isinstance(data, dict):
                 return []
             return list(data.get("choices", []) or [])
+
+        def run_plus_batch(b_idx: int, batch: List[Dict]) -> List[Dict]:
+            return run_plus_resilient(batch, f"{label_prefix} {b_idx + 1}/{total_batches}")
 
         ex = ThreadPoolExecutor(max_workers=workers)
         try:
@@ -455,6 +508,127 @@ class ContentReviewMixin:
                     except Exception as exc:
                         if log_cb:
                             log_cb(f"[plus 위치 재확인 오류 · 넘어감] {exc}")
+                    done_count += 1
+                    if progress_cb:
+                        progress_cb(done_count, total_batches)
+        except BaseException:
+            ex.shutdown(wait=False, cancel_futures=True)
+            raise
+        else:
+            ex.shutdown(wait=True)
+        return choices_by_id
+
+    def verify_change_orders(
+        self,
+        change_items: List[Dict],
+        cancelled_fn: Optional[Callable[[], bool]] = None,
+        max_concurrent: int = 4,
+        progress_cb: Optional[Callable[[int, int], None]] = None,
+        log_cb: Optional[Callable[[str], None]] = None,
+        original_loader: Optional[Callable[[int], Optional[Image.Image]]] = None,
+        batch_size: int = 3,
+        temperature: float = 1.0,
+        label_prefix: str = "change 순서 재확인",
+    ) -> Dict[str, Dict]:
+        if not change_items:
+            return {}
+        from google.genai import types
+        schema = {
+            "type": "OBJECT",
+            "properties": {
+                "choices": {
+                    "type": "ARRAY",
+                    "items": {
+                        "type": "OBJECT",
+                        "properties": {
+                            "id": {"type": "STRING"},
+                            "select": {"type": "STRING"},
+                            "reason": {"type": "STRING"},
+                        },
+                        "required": ["id", "select", "reason"],
+                    },
+                }
+            },
+            "required": ["choices"],
+        }
+        bs = max(1, int(batch_size))
+        batches = [change_items[i:i + bs] for i in range(0, len(change_items), bs)]
+        total_batches = len(batches)
+        key_cap = max(1, self.pool.slot_count() * 2) if hasattr(self.pool, "slot_count") else 2
+        workers = max(1, min(key_cap, int(max_concurrent), total_batches))
+        choices_by_id: Dict[str, Dict] = {}
+        done_count = 0
+
+        def run_change_resilient(sub_batch: List[Dict], label: str) -> List[Dict]:
+            contents = ["DATA:"]
+            for item in sub_batch:
+                p_no = int(item["page_no"])
+                contents.append(f"### PAGE {p_no} ###\n" + json.dumps(item["candidates"], ensure_ascii=False))
+                if original_loader is not None and p_no > 0:
+                    img = original_loader(p_no)
+                    if img is not None:
+                        thumb = img.convert("RGB")
+                        if thumb.width > thumb.height * 1.3:
+                            if thumb.height > 1400:
+                                r = 1400.0 / thumb.height
+                                thumb = thumb.resize((max(1, int(round(thumb.width * r))), 1400), Image.Resampling.LANCZOS)
+                        else:
+                            thumb.thumbnail((1100, 1400), Image.Resampling.LANCZOS)
+                        buf = io.BytesIO()
+                        thumb.save(buf, format="JPEG", quality=85, optimize=True)
+                        contents.append(types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg"))
+            config = self._make_config(types, float(temperature), 8192, schema, "HIGH")
+            if hasattr(config, "model_copy"):
+                config = config.model_copy(update={"system_instruction": CHANGE_ORDER_VERIFY_PROMPT})
+            try:
+                data = self._generate_json_with_retry(
+                    contents=contents,
+                    config=config,
+                    cancelled_fn=cancelled_fn,
+                    log_cb=log_cb,
+                    label=label,
+                    max_attempts=5,
+                    fast_fail_on_json_error=len(sub_batch) > 1,
+                    fast_fail_on_empty_streak=1 if len(sub_batch) > 1 else 2,
+                )
+            except InterruptedError:
+                raise
+            except Exception as exc:
+                if len(sub_batch) > 1 and (_is_empty_response_error(exc) or _is_json_parse_error(exc) or is_retryable_review_error(exc)):
+                    mid = len(sub_batch) // 2
+                    if log_cb:
+                        log_cb(f"[{label}] 응답 오류로 분할 재시도 ({len(sub_batch)} -> {mid} + {len(sub_batch) - mid}): {exc}")
+                    return run_change_resilient(sub_batch[:mid], f"{label}-1") + run_change_resilient(sub_batch[mid:], f"{label}-2")
+                if len(sub_batch) == 1 and (_is_empty_response_error(exc) or _is_json_parse_error(exc)):
+                    return []
+                raise
+            if not isinstance(data, dict):
+                return []
+            return list(data.get("choices", []) or [])
+
+        ex = ThreadPoolExecutor(max_workers=workers)
+        try:
+            futs = {ex.submit(run_change_resilient, b, f"{label_prefix} {idx + 1}/{total_batches}"): idx for idx, b in enumerate(batches)}
+            pending = set(futs.keys())
+            while pending:
+                if cancelled_fn and cancelled_fn():
+                    ex.shutdown(wait=False, cancel_futures=True)
+                    raise InterruptedError("취소됨")
+                done, pending = wait(pending, timeout=0.25, return_when=FIRST_COMPLETED)
+                for fut in done:
+                    try:
+                        for ch in fut.result():
+                            if not isinstance(ch, dict):
+                                continue
+                            cid = str(ch.get("id", "") or "").strip()
+                            sel = str(ch.get("select", "") or "").strip().lower()
+                            if cid and sel in ("keep", "swap"):
+                                choices_by_id[cid] = {"select": sel, "reason": str(ch.get("reason", "") or "").strip()}
+                    except InterruptedError:
+                        raise
+                    except Exception as exc:
+                        if log_cb:
+                            log_cb(f"[change 순서 재확인 오류 · 넘어감] {exc}")
                     done_count += 1
                     if progress_cb:
                         progress_cb(done_count, total_batches)
@@ -502,7 +676,12 @@ class ContentReviewMixin:
                     img = original_loader(p_no)
                     if img is not None:
                         thumb = img.convert("RGB")
-                        thumb.thumbnail((1100, 1400), Image.Resampling.LANCZOS)
+                        if thumb.width > thumb.height * 1.3:
+                            if thumb.height > 1400:
+                                r = 1400.0 / thumb.height
+                                thumb = thumb.resize((max(1, int(round(thumb.width * r))), 1400), Image.Resampling.LANCZOS)
+                        else:
+                            thumb.thumbnail((1100, 1400), Image.Resampling.LANCZOS)
                         buf = io.BytesIO()
                         thumb.save(buf, format="JPEG", quality=85, optimize=True)
                         contents.append(types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg"))
@@ -512,6 +691,9 @@ class ContentReviewMixin:
                 "max_output_tokens": 8192,
                 "response_mime_type": "application/json",
             }
+            safety = self._unrestricted_safety_settings(types)
+            if safety:
+                cfg_kwargs["safety_settings"] = safety
             if hasattr(types, "ThinkingConfig"):
                 try:
                     ml = (self.model_name or "").lower()

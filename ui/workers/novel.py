@@ -73,6 +73,8 @@ class NovelMixin():
                                 self.page_image_updated.emit(page_no, str(entry["image_path"]))
                             self.page_status.emit(page_no, "성공", "백업 재사용 (삽화)", "")
                         else:
+                            from core.ocr.local_fix import split_lumped_toc_paragraphs
+                            entry["paragraphs"] = split_lumped_toc_paragraphs(entry.get("paragraphs", []))
                             t_prev = self._paragraphs_to_editable_text(entry.get("paragraphs", []))
                             self.page_status.emit(page_no, "성공", f"백업 재사용 ({sum(len(p.plain_text) for p in entry.get('paragraphs', []))}자)", t_prev)
                 self.log.emit(f"백업 확인: {reused}/{total}페이지 재사용")
@@ -154,6 +156,8 @@ class NovelMixin():
         if not api_keys:
             raise RuntimeError("Gemini API 키가 입력되지 않았습니다.")
         transcriber = GeminiTranscriber(api_keys=api_keys, model_name=self.opts.gemini_model, rpm_per_key=self.opts.gemini_rpm, temperature=self.opts.gemini_temperature, temp_step=self.opts.gemini_temp_step, max_retries=self.opts.gemini_max_retries, language=self.opts.ocr_language, orientation=self.opts.ocr_orientation, extra_prompts=self.opts.extra_prompts)
+        self._active_transcriber = transcriber
+        transcriber.pool._on_usage_change = lambda u: self.token_usage.emit(u['input_tokens'], u['output_tokens'], u['total_tokens'], u.get('requests', 0))
         failed_pages = {}
         ocr_ink_ratios: Dict[int, float] = {}
         ocr_used_temps: Dict[int, float] = {}
