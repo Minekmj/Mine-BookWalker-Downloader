@@ -8,6 +8,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "manga_format": "pdf",
     "book_title": "",
     "parallel_workers": 12,
+    "preview_workers": 1,
     "trim_top": True,
     "trim_bottom": True,
     "trim_left": True,

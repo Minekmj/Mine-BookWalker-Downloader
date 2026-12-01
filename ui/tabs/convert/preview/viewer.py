@@ -97,7 +97,8 @@ class PreviewViewerMixin:
             self.preview_widget.set_hover_only(False)
             self.preview_widget.set_cutline_enabled(False)
             self.preview_widget.set_qimage(display_qimg)
-            self._set_status_label(self.lbl_preview_type, "statusInfo", f"{fname}{sub_label} · 만화 · 원본 유지")
+            manga_note = part.split_note if part.split_note == "첫 장 표지 영역 자르기" else "원본 유지"
+            self._set_status_label(self.lbl_preview_type, "statusInfo", f"{fname}{sub_label} · 만화 · {manga_note}")
             return
 
         if part.is_illustration:

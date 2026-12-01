@@ -12,6 +12,7 @@ DIR_EPUB = OUT_ROOT / "epub"
 DIR_BACK_OCR = OUT_ROOT / "back" / "ocr"
 OUT_IMG = ROOT_DIR / "out" / "download"
 DIR_TMP = ROOT_DIR / "tmp"
+DIR_FI_BACKUP = DIR_TMP / "F-I"
 SESSION_TMP = DIR_TMP / f"proc_{os.getpid()}"
 
 
@@ -37,7 +38,7 @@ def _is_pid_alive(pid: int) -> bool:
 
 
 def ensure_app_dirs():
-    for d in (DIR_OUT, DIR_EPUB, DIR_BACK_OCR, OUT_IMG, DIR_TMP, SESSION_TMP):
+    for d in (DIR_OUT, DIR_EPUB, DIR_BACK_OCR, OUT_IMG, DIR_TMP, DIR_FI_BACKUP, SESSION_TMP):
         d.mkdir(parents=True, exist_ok=True)
 
 
@@ -45,7 +46,7 @@ def cleanup_stale_tmp():
     if not DIR_TMP.is_dir():
         return
     for entry in DIR_TMP.iterdir():
-        if entry == SESSION_TMP:
+        if entry == SESSION_TMP or entry.name == "F-I":
             continue
         if entry.is_dir() and entry.name.startswith("proc_"):
             try:

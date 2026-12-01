@@ -52,7 +52,7 @@ class PreviewActionsMixin:
         }
 
     def _params_key(self) -> str:
-        return json.dumps({"input_dir": self.input_edit.text().strip(), "novel": self._is_novel(), "no_auto_separate": self._no_auto_separate, **self._analysis_params()}, sort_keys=True)
+        return json.dumps({"input_dir": self.input_edit.text().strip(), "novel": self._is_novel(), "no_auto_separate": self._no_auto_separate, "cover_crop_enabled": self.chk_cover_crop.isChecked(), "cover_crop_rect": list(self._cover_crop_rect) if self._cover_crop_rect else None, **self._analysis_params()}, sort_keys=True)
 
     def _current_resolved_parts(self):
         if getattr(self, "_last_resolved_file_idx", -1) == self._cur_file_idx and getattr(self, "_last_resolved_parts", None):

@@ -14,6 +14,7 @@ from core.vision.image_utils import (
     load_image_rgb,
     save_tmp_image,
 )
+from core.vision.cover_extractor import optimize_folder_preset
 from core.vision.mode_detector import detect_folder_mode
 from core.vision.novel_detector import SplitPart
 from core.vision.page_pipeline import (
@@ -437,13 +438,23 @@ class PreviewSearchWorker(QThread):
 
 
 class FolderModeWorker(QThread):
-    completed = Signal(int, str, object, str)
+    completed = Signal(int, str, object, str, object)
 
-    def __init__(self, request_id: int, folder: Path, sensitivity: str, parent=None):
+    def __init__(
+        self,
+        request_id: int,
+        folder: Path,
+        sensitivity: str,
+        adv: Optional[Dict] = None,
+        preset: Optional[Dict] = None,
+        parent=None,
+    ):
         super().__init__(parent)
         self._request_id = request_id
         self._folder = folder
         self._sensitivity = sensitivity
+        self._adv = dict(adv or {})
+        self._preset = dict(preset) if isinstance(preset, dict) else None
         self._cancelled = False
 
     def cancel(self):
@@ -455,11 +466,18 @@ class FolderModeWorker(QThread):
         files = list_images_in_folder(self._folder)
         if self._cancelled:
             return
+        preset = self._preset
         mode = "novel"
         if files:
-            mode, _, _, _ = detect_folder_mode(files, self._sensitivity)
+            if preset is None:
+                _, preset = optimize_folder_preset(
+                    self._folder,
+                    sensitivity=self._sensitivity,
+                    adv=self._adv,
+                )
+            mode = str((preset or {}).get("mode", "novel"))
         if not self._cancelled:
-            self.completed.emit(self._request_id, str(self._folder), files, mode)
+            self.completed.emit(self._request_id, str(self._folder), files, mode, preset or {})
 
 
 class CoverCropWorker(QThread):

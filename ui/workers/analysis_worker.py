@@ -27,7 +27,7 @@ class PageAnalysisWorker(QThread):
         self._params = dict(params)
         self._is_novel = is_novel
         self._start = max(0, min(start_index, len(self._files) - 1)) if self._files else 0
-        self._max_workers = max(1, min(8, int(max_workers)))
+        self._max_workers = max(1, min(16, int(max_workers)))
         self._cache_dir = Path(cache_dir) if cache_dir is not None else None
         self._cancelled = False
 

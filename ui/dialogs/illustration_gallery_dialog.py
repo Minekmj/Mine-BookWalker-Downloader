@@ -198,7 +198,7 @@ class IllustrationGalleryDialog(QDialog):
         self._scanning = True
         self.lbl_empty.setVisible(False)
         self.scroll_area.setVisible(True)
-        self.lbl_status.setText(f"삽화 스캔 중… ({len(scanned_files)} / {total}) · 현재 {len(self._ordered_keys)}개")
+        self.lbl_status.setText(f"삽화 스캔 중… 현재 {len(self._ordered_keys)}개")
 
         worker = IllustrationGalleryWorker(
             req_id,
@@ -299,7 +299,7 @@ class IllustrationGalleryDialog(QDialog):
     def _on_scan_progress(self, req_id: int, done: int, total: int):
         if req_id != self._req_id or not self._scanning:
             return
-        self.lbl_status.setText(f"삽화 스캔 중… ({done} / {total}) · 현재 {len(self._ordered_keys)}개")
+        self.lbl_status.setText(f"삽화 스캔 중… 현재 {len(self._ordered_keys)}개")
 
     def _on_file_scanned(self, req_id: int, file_idx: int, items: list):
         if req_id != self._req_id:

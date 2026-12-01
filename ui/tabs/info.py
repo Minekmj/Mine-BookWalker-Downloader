@@ -2,8 +2,28 @@ from PySide6.QtCore import QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QGroupBox, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
 
-version = "v0.1.1"
+version = "v0.2.0"
 update = """
+_v0.2.0__
+변경
+    * 기존 검수 시 완전히 다른 문장으로 고쳐버리는 문제 수정
+    * 검수 프롬프트 강화
+    * 비교 표시 오류 수정
+    * OCR 검수창 확대 축소 추가
+    * 제미나이 모델 확인 후 선택
+    * 폴더를 열 때 스레드 오류로 꺼지던 문제 해결
+    * 미리보기 목차와 실제 목차가 다른 문제 해결
+추가
+    * 이미지 위에 줄 넘버 표시
+    * 검수 시 줄 수가 맞지 않으면 재OCR 옵션 추가
+        * 이미지 to EPUB 설정 > 최종 검수 > 줄 수 불일치 재OCR
+        * 묶음량 선택 가능
+    * 시스템 설정 추가
+        * 이미지 to EPUB 설정 > 시스템
+        * 미리보기 계산 스레드 수 선택 가능
+    * 표지 미리보기 기능 추가
+        * 이제 폴더 선택 시 파일창이 아니라 표지 창이 나옴
+    
 __v0.1.1__
 변경
     * 검수 표시 기능 변경

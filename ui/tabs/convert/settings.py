@@ -1,11 +1,12 @@
 from pathlib import Path
 from typing import Dict
 
-from PySide6.QtWidgets import QFileDialog, QLabel
+from PySide6.QtWidgets import QLabel
 
 from core.vision.image_utils import image_fingerprint, list_images_in_folder
 from core.vision.novel_detector import SplitPart
 from core.config.paths import OUT_IMG
+from ui.dialogs.folder_select_dialog import FolderSelectDialog
 from ui.dialogs.settings_dialog import AdvancedSettingsDialog
 from ui.workers.preview_worker import FolderModeWorker
 
@@ -18,16 +19,27 @@ class SettingsMixin():
         label.style().polish(label)
 
     def _browse_input(self):
-        folder = QFileDialog.getExistingDirectory(self, "원본 폴더 선택", str(OUT_IMG))
-        if not folder:
+        dlg = FolderSelectDialog(
+            OUT_IMG,
+            sensitivity=str(self.adv.get("illust_sensitivity", "normal")),
+            adv=self.adv,
+            parent=self,
+        )
+        if not dlg.exec() or not dlg.selected_folder:
             return
+        folder = dlg.selected_folder
         self.input_edit.setText(folder)
         in_path = Path(folder)
         self.book_title_edit.setText(in_path.name)
-        self._cancel_worker_attr("_analysis_worker")
-        self._cancel_worker_attr("_preview_worker")
-        self._cancel_worker_attr("_preview_search_worker")
-        self._cancel_worker_attr("_folder_mode_worker")
+        for timer_attr in ("_analysis_timer", "_preview_render_timer"):
+            timer = getattr(self, timer_attr, None)
+            if timer is not None:
+                timer.stop()
+        self._cancel_worker_attr("_analysis_worker", wait_ms=3000)
+        self._cancel_worker_attr("_preview_worker", wait_ms=3000)
+        self._cancel_worker_attr("_preview_search_worker", wait_ms=3000)
+        self._cancel_worker_attr("_folder_mode_worker", wait_ms=3000)
+        self._cancel_worker_attr("_cover_crop_worker", wait_ms=3000)
         self._analysis_cache = {}
         self._analysis_cache_key = None
         self._last_resolved_file_idx = -1
@@ -41,14 +53,79 @@ class SettingsMixin():
             req_id,
             in_path,
             str(self.adv.get("illust_sensitivity", "normal")),
-            self,
+            adv=self.adv,
+            preset=dlg.selected_preset,
+            parent=self,
         )
         worker.completed.connect(self._on_folder_mode_detected)
         self._track_bg_worker(worker)
         self._folder_mode_worker = worker
         worker.start()
 
-    def _on_folder_mode_detected(self, req_id: int, folder_str: str, files: list, mode: str):
+    def _apply_optimal_folder_preset(self, preset: dict):
+        if not preset:
+            return
+        widgets = (
+            self.chk_split,
+            self.chk_split_skip_first,
+            self.chk_split_large,
+            self.chk_trim,
+            self.chk_remove_header,
+            self.combo_header_cut,
+            self.spin_header_top,
+            self.chk_crop_illust,
+            self.chk_cover_crop,
+        )
+        for w in widgets:
+            w.blockSignals(True)
+        try:
+            if "split_enabled" in preset:
+                self.chk_split.setChecked(bool(preset["split_enabled"]))
+            if "split_skip_first" in preset:
+                self.chk_split_skip_first.setChecked(bool(preset["split_skip_first"]))
+            if "split_large_images" in preset:
+                self.chk_split_large.setChecked(bool(preset["split_large_images"]))
+            if "trim_enabled" in preset:
+                self.chk_trim.setChecked(bool(preset["trim_enabled"]))
+            if "white_threshold" in preset:
+                self.adv["white_threshold"] = int(preset["white_threshold"])
+            if "remove_text_header" in preset:
+                self.chk_remove_header.setChecked(bool(preset["remove_text_header"]))
+            if "header_cut_mode" in preset:
+                hidx = self.combo_header_cut.findData(str(preset["header_cut_mode"]))
+                if hidx >= 0:
+                    self.combo_header_cut.setCurrentIndex(hidx)
+            if "header_top_pct" in preset:
+                top_pct = float(preset["header_top_pct"])
+                self.spin_header_top.setValue(top_pct)
+                self.preview_widget.set_top_pct(top_pct)
+            if "crop_illustrations" in preset:
+                self.chk_crop_illust.setChecked(bool(preset["crop_illustrations"]))
+
+            rect = preset.get("cover_crop_rect")
+            if isinstance(rect, list) and len(rect) == 4:
+                self._cover_crop_rect = tuple(float(v) for v in rect)
+                self.adv["cover_crop_rect"] = list(self._cover_crop_rect)
+            cover_on = bool(preset.get("cover_crop_enabled", False) and self._cover_crop_rect)
+            self.chk_cover_crop.setChecked(cover_on)
+            self.adv["cover_crop_enabled"] = cover_on
+        finally:
+            for w in widgets:
+                w.blockSignals(False)
+
+        on = self.chk_split.isChecked()
+        self.chk_split_skip_first.setEnabled(on)
+        self.chk_split_large.setEnabled(on)
+        is_novel = self._is_novel()
+        self.btn_cover_crop.setEnabled(not is_novel and self.chk_cover_crop.isChecked())
+        header_on = is_novel and self.chk_remove_header.isChecked()
+        self.combo_header_cut.setEnabled(header_on)
+        self.spin_header_top.setEnabled(header_on)
+        self.chk_crop_illust.setEnabled(header_on)
+        self.preview_widget.set_cutline_enabled(header_on and str(self.combo_header_cut.currentData()) != "off")
+        self.settingsChanged.emit()
+
+    def _on_folder_mode_detected(self, req_id: int, folder_str: str, files: list, mode: str, preset=None):
         if req_id != getattr(self, "_folder_mode_req_id", 0):
             return
         cur_input = self.input_edit.text().strip()

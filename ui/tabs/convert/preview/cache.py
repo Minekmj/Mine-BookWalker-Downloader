@@ -85,12 +85,14 @@ class PreviewCacheMixin:
         if getattr(self, "_cover_crop_worker", None) is worker:
             self._cover_crop_worker = None
 
-    def _cancel_worker_attr(self, attr_name: str):
+    def _cancel_worker_attr(self, attr_name: str, wait_ms: int = 0):
         old = getattr(self, attr_name, None)
         if old is not None:
             try:
                 if isValid(old):
                     old.cancel()
+                    if wait_ms > 0 and old.isRunning():
+                        old.wait(wait_ms)
             except RuntimeError:
                 pass
             setattr(self, attr_name, None)
@@ -231,6 +233,7 @@ class PreviewCacheMixin:
             True,
             self._cur_file_idx,
             self,
+            max_workers=int(self.adv.get("preview_workers", 1)),
             cache_dir=cache_dir,
         )
         worker.page_ready.connect(self._on_page_analyzed)

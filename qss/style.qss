@@ -582,3 +582,35 @@ QLabel#modBadge {
   font-size: 10px;
   font-weight: 700;
 }
+
+QFrame#folderCoverCard {
+  background-color: #21232c;
+  border: 1px solid #2e313d;
+  border-radius: 12px;
+}
+
+QFrame#folderCoverCard:hover {
+  background-color: #2a2d38;
+  border-color: #434859;
+}
+
+QFrame#folderCoverCard[active="true"] {
+  background-color: #2a2d38;
+  border: 1.5px solid #a89ef0;
+}
+
+QLabel#folderCoverThumb {
+  background-color: #181920;
+  color: #8e92a4;
+  border-radius: 8px;
+  border: none;
+  font-size: 11px;
+}
+
+QLabel#folderCoverTitle {
+  color: #e4e6eb;
+  font-size: 12px;
+  font-weight: 600;
+  background: transparent;
+  border: none;
+}

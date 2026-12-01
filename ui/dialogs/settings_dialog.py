@@ -1,5 +1,8 @@
+from pathlib import Path
 from typing import Dict
 
+from PySide6.QtCore import QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -9,12 +12,14 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QPushButton,
     QSpinBox,
     QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from core.config.paths import DIR_BACK_OCR, DIR_EPUB, OUT_IMG
 from ui.panels.epub_design_panel import EpubDesignPanel
 from ui.panels.api_key_panel import ApiKeyPanel
 from ui.panels.gemini_panel import GeminiPanel
@@ -37,6 +42,7 @@ class AdvancedSettingsDialog(QDialog):
         self.gemini_panel = GeminiPanel(current_settings, key_source=self.api_key_panel.key_list)
         gemini_layout.addWidget(self.gemini_panel, 1)
         self.tabs.addTab(gemini_page, "Gemini")
+        self.tabs.addTab(self._build_system_tab(current_settings), "시스템")
         self.tabs.addTab(self._build_split_trim_tab(current_settings), "분할 · 이미지")
         self.tabs.addTab(self._build_epub_tab(current_settings), "EPUB 디자인")
         self.review_panel = FinalReviewPanel(current_settings)
@@ -59,6 +65,44 @@ class AdvancedSettingsDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         root.addWidget(buttons)
+
+    def _open_folder_path(self, path: Path):
+        path.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+    def _build_system_tab(self, settings: Dict) -> QWidget:
+        widget = QWidget()
+        layout = QVBoxLayout(widget)
+
+        folder_group = QGroupBox("폴더 열기")
+        folder_layout = QHBoxLayout(folder_group)
+        btn_epub = QPushButton("EPUB 폴더 열기")
+        btn_epub.clicked.connect(lambda: self._open_folder_path(DIR_EPUB))
+        btn_backup = QPushButton("백업 폴더 열기")
+        btn_backup.clicked.connect(lambda: self._open_folder_path(DIR_BACK_OCR))
+        btn_download = QPushButton("다운로더 폴더 열기")
+        btn_download.clicked.connect(lambda: self._open_folder_path(OUT_IMG))
+        folder_layout.addWidget(btn_epub)
+        folder_layout.addWidget(btn_backup)
+        folder_layout.addWidget(btn_download)
+        folder_layout.addStretch()
+        layout.addWidget(folder_group)
+
+        preview_group = QGroupBox("미리보기 스레드")
+        preview_layout = QHBoxLayout(preview_group)
+        preview_layout.addWidget(QLabel("미리보기 스레드 수"))
+        self.spin_preview_workers = QSpinBox()
+        self.spin_preview_workers.setRange(1, 16)
+        self.spin_preview_workers.setValue(int(settings.get("preview_workers", 1)))
+        preview_layout.addWidget(self.spin_preview_workers)
+        hint = QLabel("폴더 표지 스캔 및 페이지 미리보기 분석에 사용할 스레드 수입니다.")
+        hint.setObjectName("hintLabel")
+        preview_layout.addWidget(hint)
+        preview_layout.addStretch()
+        layout.addWidget(preview_group)
+
+        layout.addStretch()
+        return widget
 
     def _build_split_trim_tab(self, settings: Dict) -> QWidget:
         widget = QWidget()
@@ -142,6 +186,7 @@ class AdvancedSettingsDialog(QDialog):
     def get_values(self) -> Dict:
         values = {
             "parallel_workers": self.spin_workers.value(),
+            "preview_workers": self.spin_preview_workers.value(),
             "split_only_wide": self.chk_wide_only.isChecked(),
             "illust_sensitivity": self.combo_illust_sensitivity.currentData(),
             "trim_top": self.chk_top.isChecked(),
