@@ -90,10 +90,12 @@ def is_printed_toc_page(paragraphs: List[OCRParagraph]) -> bool:
     visual_rows = sum(1 for paragraph in visible if PAGE_SUFFIX_RE.search(_clean_ruby(paragraph.plain_text).strip()))
     if visual_rows >= 2 and len(visible) <= visual_rows + 3:
         return True
+    if any(p.is_toc_candidate for p in visible):
+        return False
     non_break = [p for p in visible if not p.is_scene_break]
     if len(non_break) >= 3:
         has_narrative = any(
-            len(_clean_ruby(p.plain_text).strip()) > 65 or _clean_ruby(p.plain_text).strip().endswith("。")
+            len(_clean_ruby(p.plain_text).strip()) > 65 or _clean_ruby(p.plain_text).strip().endswith(("。", "」", "』", "！", "？"))
             for p in non_break
         )
         if not has_narrative:

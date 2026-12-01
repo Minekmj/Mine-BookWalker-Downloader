@@ -17,6 +17,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from ui.dialogs.live_progress_dialog import _ZoomableImageView
+from ui.widgets.line_number_edit import LineNumberPlainTextEdit
 from ui.widgets.vertical_text_view import VerticalTextView
 
 
@@ -36,7 +38,8 @@ class CorrectionPreviewDialog(QDialog):
         self.resize(1120, 680)
 
         root = QVBoxLayout(self)
-        root.setSpacing(10)
+        root.setContentsMargins(16, 16, 16, 16)
+        root.setSpacing(12)
 
         info_text = f"페이지: {page_no}  |  원문 유사도: {similarity:.1f}%"
         if reason:
@@ -61,10 +64,33 @@ class CorrectionPreviewDialog(QDialog):
 
         img_box = QGroupBox("페이지 이미지")
         img_layout = QVBoxLayout(img_box)
-        self.lbl_img = QLabel()
-        self.lbl_img.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_img.setMinimumSize(280, 400)
-        img_layout.addWidget(self.lbl_img, 1)
+        img_layout.setContentsMargins(12, 16, 12, 12)
+        img_layout.setSpacing(8)
+        zoom_row = QHBoxLayout()
+        zoom_row.setSpacing(6)
+        btn_zoom_out = QPushButton("-")
+        btn_zoom_out.setFixedWidth(28)
+        btn_zoom_in = QPushButton("+")
+        btn_zoom_in.setFixedWidth(28)
+        btn_zoom_100 = QPushButton("100%")
+        btn_zoom_fit = QPushButton("맞춤")
+        self.lbl_zoom = QLabel("100%")
+        self.lbl_zoom.setStyleSheet("color: #9ca3af; font-size: 11px;")
+        zoom_row.addWidget(btn_zoom_out)
+        zoom_row.addWidget(btn_zoom_in)
+        zoom_row.addWidget(btn_zoom_100)
+        zoom_row.addWidget(btn_zoom_fit)
+        zoom_row.addWidget(self.lbl_zoom)
+        zoom_row.addStretch()
+        img_layout.addLayout(zoom_row)
+
+        self.img_view = _ZoomableImageView(on_zoom_changed=lambda z: self.lbl_zoom.setText(f"{int(round(z * 100))}%"))
+        self.img_view.setMinimumSize(280, 400)
+        btn_zoom_out.clicked.connect(lambda: self.img_view.zoom_by(1.0 / 1.2))
+        btn_zoom_in.clicked.connect(lambda: self.img_view.zoom_by(1.2))
+        btn_zoom_100.clicked.connect(self.img_view.reset_actual_size)
+        btn_zoom_fit.clicked.connect(self.img_view.fit_to_view)
+        img_layout.addWidget(self.img_view, 1)
         self._render_image()
 
         old_text = str(payload.get("old_text", "") or "").replace("\r\n", "\n")
@@ -72,8 +98,9 @@ class CorrectionPreviewDialog(QDialog):
 
         old_box = QGroupBox("기존 OCR 텍스트 (삭제 부분 빨간색 표시)")
         old_layout = QVBoxLayout(old_box)
+        old_layout.setContentsMargins(12, 16, 12, 12)
         self.old_stack = QStackedWidget()
-        self.edit_old = QPlainTextEdit()
+        self.edit_old = LineNumberPlainTextEdit()
         self.edit_old.setReadOnly(True)
         self.edit_old.setPlainText(old_text)
         self.vert_old = VerticalTextView()
@@ -83,8 +110,9 @@ class CorrectionPreviewDialog(QDialog):
 
         new_box = QGroupBox("검수 수정안 (직접 편집 가능 · 추가 부분 노란색 표시)")
         new_layout = QVBoxLayout(new_box)
+        new_layout.setContentsMargins(12, 16, 12, 12)
         self.new_stack = QStackedWidget()
-        self.edit_new = QPlainTextEdit()
+        self.edit_new = LineNumberPlainTextEdit()
         self.edit_new.setPlainText(new_text)
         self.vert_new = VerticalTextView()
         self.new_stack.addWidget(self.edit_new)
@@ -173,21 +201,20 @@ class CorrectionPreviewDialog(QDialog):
         self.edit_old.setExtraSelections(old_selections)
         self.edit_new.setExtraSelections(new_selections)
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        if hasattr(self, "img_view") and self.img_view._fitted:
+            self.img_view.fit_to_view()
+
     def _render_image(self):
         if self._raw_image is None:
-            self.lbl_img.setText("이미지를 불러올 수 없습니다.")
             return
         rgb = self._raw_image.convert("RGB")
-        data = rgb.tobytes("raw", "RGB")
-        qimg = QImage(data, rgb.width, rgb.height, rgb.width * 3, QImage.Format.Format_RGB888)
-        pix = QPixmap.fromImage(qimg.copy())
+        qim = QImage(rgb.tobytes("raw", "RGB"), rgb.width, rgb.height, rgb.width * 3, QImage.Format.Format_RGB888).copy()
+        pix = QPixmap.fromImage(qim)
         if self.chk_rotate_ccw.isChecked():
             pix = pix.transformed(QTransform().rotate(-90), Qt.TransformationMode.SmoothTransformation)
-        target_w = max(320, self.lbl_img.width() or 380)
-        target_h = max(400, self.lbl_img.height() or 520)
-        self.lbl_img.setPixmap(
-            pix.scaled(target_w, target_h, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-        )
+        self.img_view.set_pixmap(pix)
 
     def _choose(self, action: str):
         self._decision = {

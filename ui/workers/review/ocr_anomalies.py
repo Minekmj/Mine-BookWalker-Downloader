@@ -31,7 +31,13 @@ class OcrAnomaliesMixin:
                     img = img_or_fn() if callable(img_or_fn) else img_or_fn
                     z_records.append(summarize_page_for_zscore(page_no, img, paras, False))
         z_records, _ = compute_page_zscores(z_records, self.opts.gemini_z_threshold)
-        anomalies = [record for record in z_records if record["z_anomaly"] or record["page_no"] in failed_pages]
+        def _is_normal_chapter_start(rec):
+            ent = entries_map.get(rec["page_no"])
+            if not ent or ent.get("type") != "text" or rec.get("has_loop"):
+                return False
+            ps = ent.get("paragraphs", [])
+            return any(p.is_toc_candidate for p in ps) and rec.get("char_count", 0) >= 100
+        anomalies = [record for record in z_records if (record["z_anomaly"] and not _is_normal_chapter_start(record)) or record["page_no"] in failed_pages]
         if not anomalies:
             return
         self.log.emit(f"OCR 통계 검토: {len(anomalies)}페이지 확인 필요")
@@ -45,7 +51,10 @@ class OcrAnomaliesMixin:
                 return
             page_no = record["page_no"]
             source_name, part_index, part, source_key, img_or_fn, fp = text_meta[page_no]
-            target_img = img_or_fn() if callable(img_or_fn) else img_or_fn
+            raw_target_img = img_or_fn() if callable(img_or_fn) else img_or_fn
+            num_loader = getattr(transcriber, "_numbered_loader", None)
+            num_target_img = num_loader(page_no) if callable(num_loader) else None
+            target_img = raw_target_img
             error = failed_pages.get(page_no, f"문자 수 통계 이상 (Z={record['z_score']})")
             current_entry = entries_map.get(page_no, {})
             current_text = self._paragraphs_to_editable_text(current_entry.get("paragraphs", []))
@@ -68,7 +77,7 @@ class OcrAnomaliesMixin:
                     decision = self._ask_user_review({
                         "page_no": page_no,
                         "source_name": source_name,
-                        "image": target_img,
+                        "image": num_target_img if num_target_img is not None else target_img,
                         "reason": error,
                         "actual_chars": record.get("char_count", 0),
                         "expected_chars": record.get("expected_chars", 0),
@@ -136,6 +145,7 @@ class OcrAnomaliesMixin:
                     break
                 elif action == "skip":
                     entries_map.pop(page_no, None)
+                    self.page_status.emit(page_no, "실패", "사용자 건너뛰기", "")
                     break
                 elif decision.get("edited_text") is not None and not is_bulk_replay:
                     paragraphs = self._editable_text_to_paragraphs(decision["edited_text"])

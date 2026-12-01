@@ -107,6 +107,99 @@ def merge_consecutive_special_paragraphs(paragraphs: List[OCRParagraph]) -> List
     return merged
 
 
+def merge_consecutive_title_paragraphs(paragraphs: List[OCRParagraph]):
+    if not paragraphs:
+        return [], []
+    merged: List[OCRParagraph] = []
+    logs: List[str] = []
+    idx = 0
+    n = len(paragraphs)
+    while idx < n:
+        cur = paragraphs[idx]
+        cur_txt = cur.plain_text.strip()
+        if not cur_txt:
+            idx += 1
+            continue
+        if cur.is_toc_candidate and not cur.is_scene_break:
+            parts = [cur_txt]
+            bold = cur.is_all_bold
+            j = idx + 1
+            while j < n:
+                nxt = paragraphs[j]
+                nxt_txt = nxt.plain_text.strip()
+                if nxt.is_toc_candidate and not nxt.is_scene_break and nxt_txt:
+                    parts.append(nxt_txt)
+                    bold = bold or nxt.is_all_bold
+                    j += 1
+                else:
+                    break
+            if len(parts) >= 2:
+                joined = " ".join(parts)
+                merged.append(
+                    OCRParagraph(
+                        spans=[TextSpan(joined, bold)],
+                        is_heading=True,
+                        heading_level=1,
+                        block_type="chapter_heading",
+                        reading_order=len(merged),
+                        is_toc_candidate=True,
+                    )
+                )
+                logs.append(f"{' + '.join(repr(p) for p in parts)} -> {joined!r}")
+                idx = j
+                continue
+        cur.reading_order = len(merged)
+        merged.append(cur)
+        idx += 1
+    return merged, logs
+
+
+def merge_consecutive_title_entries(entries: List[Dict]):
+    ordered = sorted(entries, key=lambda item: int(item.get("page_no", 0)))
+    events = []
+    for ent in ordered:
+        if ent.get("type") != "text":
+            continue
+        m_paras, m_logs = merge_consecutive_title_paragraphs(ent.get("paragraphs", []))
+        if m_logs:
+            ent["paragraphs"] = m_paras
+            p_no = int(ent.get("page_no", 0))
+            for d in m_logs:
+                events.append((p_no, p_no, d))
+    prev_ent = None
+    for ent in ordered:
+        if ent.get("type") != "text":
+            prev_ent = ent
+            continue
+        cur_paras = [p for p in ent.get("paragraphs", []) if p.plain_text.strip() or p.is_scene_break]
+        if not cur_paras:
+            continue
+        if prev_ent is not None and prev_ent.get("type") == "text":
+            prev_paras = [p for p in prev_ent.get("paragraphs", []) if p.plain_text.strip() or p.is_scene_break]
+            if prev_paras and prev_paras[-1].is_toc_candidate and not prev_paras[-1].is_scene_break:
+                while cur_paras and cur_paras[0].is_toc_candidate and not cur_paras[0].is_scene_break:
+                    a_txt = prev_paras[-1].plain_text.strip()
+                    b_txt = cur_paras[0].plain_text.strip()
+                    joined = f"{a_txt} {b_txt}".strip()
+                    bold = prev_paras[-1].is_all_bold or cur_paras[0].is_all_bold
+                    prev_paras[-1] = OCRParagraph(
+                        spans=[TextSpan(joined, bold)],
+                        is_heading=True,
+                        heading_level=1,
+                        block_type="chapter_heading",
+                        reading_order=len(prev_paras) - 1,
+                        is_toc_candidate=True,
+                    )
+                    cur_paras.pop(0)
+                    for i_u, p_u in enumerate(cur_paras):
+                        p_u.reading_order = i_u
+                    prev_ent["paragraphs"] = prev_paras
+                    ent["paragraphs"] = cur_paras
+                    events.append((int(prev_ent.get("page_no", 0)), int(ent.get("page_no", 0)), f"{a_txt!r} + {b_txt!r} -> {joined!r}"))
+        prev_ent = ent
+    return events
+
+
 def apply_local_pre_corrections(entries: List[Dict]) -> int:
     fixed = 0
     ordered = sorted(entries, key=lambda item: int(item.get("page_no", 0)))

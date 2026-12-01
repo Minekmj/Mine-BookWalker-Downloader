@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ui.widgets.line_number_edit import LineNumberPlainTextEdit
 from ui.widgets.log_box import ColorLogBox
 from ui.widgets.vertical_text_view import VerticalTextView
 
@@ -172,7 +173,7 @@ class _ZoomableImageView(QGraphicsView):
             self.fit_to_view()
 
 
-class _DiffTextEdit(QPlainTextEdit):
+class _DiffTextEdit(LineNumberPlainTextEdit):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._box_ranges = []
@@ -982,7 +983,7 @@ class LiveProgressDialog(QDialog):
         if self._refresh_toc_from_cards():
             return
         self.toc_list.clear()
-        clean = [t for t in titles if str(t).strip()]
+        clean = [str(t).strip() for t in (titles or []) if str(t).strip()]
         self.tabs.setTabText(1, f"목차 ({len(clean)})")
         for idx, t in enumerate(clean, start=1):
             self.toc_list.addItem(f"{idx}. {t}")

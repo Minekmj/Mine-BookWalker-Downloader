@@ -1,7 +1,7 @@
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from typing import Callable, Dict, List, Optional, Tuple
 
-from core.gemini.images import _make_labeled_png_bytes
+from core.gemini.images import _make_labeled_png_bytes, detect_visual_line_spans
 from core.gemini.markup import (
     _is_empty_response_error,
     _is_json_parse_error,
@@ -86,13 +86,22 @@ class GeminiTranscriber(ReviewMixin):
         contents = []
         mapping_desc = []
         ink_ratios: Dict[int, float] = {}
+        num_loader = getattr(self, "_numbered_loader", None)
+        is_vert = (self.orientation == "vertical")
         for seq_idx, (page_no, img_or_fn) in enumerate(batch, start=1):
             img = img_or_fn() if callable(img_or_fn) else img_or_fn
-            ink_ratios[page_no] = compute_page_ink_ratio(img)
-            contents.append(f"### IMAGE {seq_idx} (page_no={page_no}) ###")
+            ink_r = compute_page_ink_ratio(img)
+            ink_ratios[page_no] = ink_r
+            v_lines = len(detect_visual_line_spans(img, vertical_text=is_vert))
+            est_c = max(0, int(round(ink_r * 4200)))
+            num_img = num_loader(page_no) if callable(num_loader) else None
+            use_img = num_img if num_img is not None else img
+            contents.append(
+                f"### IMAGE {seq_idx} (page_no={page_no}, target_lines={v_lines}, est_chars_ref=~{est_c} [참고용·루비 포함 가능]) ###"
+            )
             contents.append(
                 types.Part.from_bytes(
-                    data=_make_labeled_png_bytes(img, seq_idx, page_no, total_count=len(batch)),
+                    data=_make_labeled_png_bytes(use_img, seq_idx, page_no, total_count=len(batch), vertical_text=(self.orientation == 'vertical'), already_numbered=(num_img is not None), raw_img=img),
                     mime_type="image/png",
                 )
             )
@@ -100,12 +109,12 @@ class GeminiTranscriber(ReviewMixin):
 
         if self.language == "ja":
             contents.append(
-                "各画像を1枚ずつ完全に独立して文字起こしし、{\"page<page_no>\": [\"...\", \"...\"]} 形式の単純なJSON配列のみで返してください（他画像との連結禁止）：\n"
+                "各画像を1枚ずつ完全に独立して文字起こしし、{\"page<page_no>\": {\"1\": \"...\", \"2\": \"...\"}} 形式のJSON辞書のみで返してください（他画像との連結禁止）：\n"
                 + "\n".join(mapping_desc)
             )
         else:
             contents.append(
-                "Transcribe each image independently into {\"page<page_no>\": [\"...\", \"...\"]} JSON:\n"
+                "Transcribe each image independently into {\"page<page_no>\": {\"1\": \"...\", \"2\": \"...\"}} JSON:\n"
                 + "\n".join(mapping_desc)
             )
 
@@ -196,6 +205,7 @@ class GeminiTranscriber(ReviewMixin):
         max_attempts: Optional[int] = None,
         split_depth: int = 0,
         on_partial_done: Optional[Callable[[Dict[int, GeminiPageResult]], None]] = None,
+        skip_on_empty: bool = False,
     ) -> Tuple[Dict[int, GeminiPageResult], Dict[int, str]]:
         results: Dict[int, GeminiPageResult] = {}
         failures: Dict[int, str] = {}
@@ -233,6 +243,10 @@ class GeminiTranscriber(ReviewMixin):
                     failures[p] = err_str
                 if _is_empty_response_error(exc):
                     consecutive_empty += 1
+                    if skip_on_empty:
+                        if log_cb:
+                            log_cb(f"[재OCR 건너뜀] {[p for p, _ in pending]}: 응답 없음(필터)으로 기존 결과 유지")
+                        return results, {p: "빈 응답(필터)으로 건너뜀" for p, _ in pending if p not in results}
                 else:
                     consecutive_empty = 0
                 if log_cb:
@@ -301,6 +315,8 @@ class GeminiTranscriber(ReviewMixin):
         on_batch_done: Optional[Callable[[Dict[int, GeminiPageResult]], None]] = None,
         log_cb: Optional[Callable[[str], None]] = None,
         cancelled_fn: Optional[Callable[[], bool]] = None,
+        max_attempts: Optional[int] = None,
+        skip_on_empty: bool = False,
     ) -> Tuple[Dict[int, GeminiPageResult], Dict[int, str]]:
         if not pages:
             return {}, {}
@@ -312,7 +328,7 @@ class GeminiTranscriber(ReviewMixin):
 
         ex = ThreadPoolExecutor(max_workers=max(1, int(max_concurrent)))
         try:
-            pending = {ex.submit(self.transcribe_batch_resilient, b, cancelled_fn, log_cb, None, None, None, 0, on_batch_done) for b in batches}
+            pending = {ex.submit(self.transcribe_batch_resilient, b, cancelled_fn, log_cb, None, None, max_attempts, 0, on_batch_done, skip_on_empty) for b in batches}
             while pending:
                 if cancelled_fn and cancelled_fn():
                     for fut in list(pending):

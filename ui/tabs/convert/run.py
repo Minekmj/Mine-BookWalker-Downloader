@@ -122,7 +122,7 @@ class RunMixin():
             gemini_rpm=int(self.adv.get("gemini_rpm", 10)), gemini_batch_size=max(1, min(30, int(self.adv.get("gemini_batch_size", 4)))),
             gemini_max_concurrent=int(self.adv.get("gemini_max_concurrent", 4)), gemini_temperature=float(self.adv.get("gemini_temperature", 0.1)),
             gemini_temp_step=float(self.adv.get("gemini_temp_step", 0.4)), gemini_max_retries=int(self.adv.get("gemini_max_retries", 3)),
-            gemini_z_threshold=float(self.adv.get("gemini_z_threshold", 2.5)), gemini_z_retry=bool(self.adv.get("gemini_z_retry", False)),
+            gemini_z_threshold=float(self.adv.get("gemini_z_threshold", 2.5)), gemini_z_retry=bool(self.adv.get("gemini_z_retry", False)), gemini_retry_line_mismatch=bool(self.adv.get("gemini_retry_line_mismatch", False)), gemini_line_mismatch_batch_size=max(1, min(20, int(self.adv.get("gemini_line_mismatch_batch_size", 1)))),
             gemini_on_fail_action=str(self.adv.get("gemini_on_fail_action", "ask")), gemini_final_review=bool(self.adv.get("gemini_final_review", True)),
             gemini_review_ocr=bool(self.adv.get("gemini_review_ocr", True)), gemini_review_paragraphs=bool(self.adv.get("gemini_review_paragraphs", True)),
             gemini_review_headings=bool(self.adv.get("gemini_review_headings", True)), gemini_review_toc=bool(self.adv.get("gemini_review_toc", True)),

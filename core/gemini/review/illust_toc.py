@@ -1,3 +1,4 @@
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import io
 import re
 from core.gemini.prompts import ILLUST_TOC_DETECT_PROMPT, ILLUST_TOC_VALIDATE_PROMPT
@@ -18,6 +19,7 @@ class IllustTocMixin:
         log_cb: Optional[Callable[[str], None]] = None,
         progress_cb: Optional[Callable[[int, int], None]] = None,
         batch_size: int = 5,
+        max_concurrent: int = 4,
     ) -> List[Dict]:
         if not illust_pages:
             return []
@@ -80,12 +82,35 @@ class IllustTocMixin:
         batches = [illust_pages[i:i + bs] for i in range(0, len(illust_pages), bs)]
         detected: List[Dict] = []
         seen_pages = set()
-        for b_idx, batch in enumerate(batches, start=1):
-            if cancelled_fn and cancelled_fn():
-                break
-            rows = run_batch_resilient(batch, f"삽화 목차 후보 판별 {b_idx}/{len(batches)}")
-            if progress_cb:
-                progress_cb(b_idx, len(batches))
+        key_cap = max(1, self.pool.slot_count() * 2) if hasattr(self.pool, "slot_count") else 2
+        workers = max(1, min(key_cap, int(max_concurrent), len(batches)))
+        rows_by_idx: List[List[Dict]] = [[] for _ in range(len(batches))]
+        done_count = 0
+        ex = ThreadPoolExecutor(max_workers=workers)
+        try:
+            futs = {
+                ex.submit(run_batch_resilient, batch, f"삽화 목차 후보 판별 {idx + 1}/{len(batches)}"): idx
+                for idx, batch in enumerate(batches)
+            }
+            pending = set(futs.keys())
+            while pending:
+                if cancelled_fn and cancelled_fn():
+                    ex.shutdown(wait=False, cancel_futures=True)
+                    raise InterruptedError("취소됨")
+                done, pending = wait(pending, timeout=0.25, return_when=FIRST_COMPLETED)
+                for fut in done:
+                    b_i = futs[fut]
+                    rows_by_idx[b_i] = fut.result()
+                    done_count += 1
+                    if progress_cb:
+                        progress_cb(done_count, len(batches))
+        except BaseException:
+            ex.shutdown(wait=False, cancel_futures=True)
+            raise
+        else:
+            ex.shutdown(wait=True)
+
+        for rows in rows_by_idx:
             for item in rows:
                 if not isinstance(item, dict):
                     continue

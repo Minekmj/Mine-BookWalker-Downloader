@@ -1,3 +1,4 @@
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import io
 from core.gemini.prompts import TOC_RECONCILE_PROMPT
 import json
@@ -20,6 +21,7 @@ class TocReconcileMixin:
         progress_cb: Optional[Callable[[int, int], None]] = None,
         on_chunk_done: Optional[Callable[[Dict], None]] = None,
         log_cb: Optional[Callable[[str], None]] = None,
+        max_concurrent: int = 4,
     ) -> Dict:
         if not candidates:
             return {"promotions": [], "demotions": []}
@@ -104,10 +106,36 @@ class TocReconcileMixin:
                     }
                 raise
 
-        for chunk_idx, chunk in enumerate(chunks, start=1):
-            if cancelled_fn and cancelled_fn():
-                break
-            data = run_chunk_resilient(chunk, f"목차·구분자 문맥 판별 {chunk_idx}/{len(chunks)}", chunk_idx == 1)
+        key_cap = max(1, self.pool.slot_count() * 2) if hasattr(self.pool, "slot_count") else 2
+        workers = max(1, min(key_cap, int(max_concurrent), len(chunks)))
+        results_by_idx: List[Optional[Dict]] = [None] * len(chunks)
+        done_count = 0
+        ex = ThreadPoolExecutor(max_workers=workers)
+        try:
+            futs = {
+                ex.submit(run_chunk_resilient, chunk, f"목차·구분자 문맥 판별 {idx + 1}/{len(chunks)}", idx == 0): idx
+                for idx, chunk in enumerate(chunks)
+            }
+            pending = set(futs.keys())
+            while pending:
+                if cancelled_fn and cancelled_fn():
+                    ex.shutdown(wait=False, cancel_futures=True)
+                    raise InterruptedError("취소됨")
+                done, pending = wait(pending, timeout=0.25, return_when=FIRST_COMPLETED)
+                for fut in done:
+                    c_idx = futs[fut]
+                    data = fut.result()
+                    results_by_idx[c_idx] = data if isinstance(data, dict) else {"promotions": [], "demotions": []}
+                    done_count += 1
+                    if progress_cb:
+                        progress_cb(done_count, len(chunks))
+        except BaseException:
+            ex.shutdown(wait=False, cancel_futures=True)
+            raise
+        else:
+            ex.shutdown(wait=True)
+
+        for data in results_by_idx:
             chunk_promos = []
             chunk_demos = []
             if isinstance(data, dict):
@@ -153,8 +181,6 @@ class TocReconcileMixin:
                         chunk_demos.append(d_obj)
             if on_chunk_done and (chunk_promos or chunk_demos):
                 on_chunk_done({"promotions": chunk_promos, "demotions": chunk_demos})
-            if progress_cb:
-                progress_cb(chunk_idx, len(chunks))
         return {"promotions": all_promotions, "demotions": all_demotions}
 
 

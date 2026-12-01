@@ -45,6 +45,7 @@ class IllustTocReviewMixin:
                 log_cb=self._log_and_track,
                 progress_cb=on_ill_toc_progress,
                 batch_size=ill_bs,
+                max_concurrent=max(1, int(self.opts.gemini_max_concurrent)),
             )
             self._emit_token_usage(transcriber)
         except InterruptedError:

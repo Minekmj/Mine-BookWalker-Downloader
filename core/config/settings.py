@@ -65,6 +65,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "gemini_max_retries": 3,
     "gemini_z_threshold": 2.5,
     "gemini_z_retry": False,
+    "gemini_retry_line_mismatch": False,
+    "gemini_line_mismatch_batch_size": 1,
     "gemini_on_fail_action": "ask",
     "gemini_final_review": True,
     "gemini_review_ocr": True,

@@ -6,6 +6,7 @@ from typing import Callable, Dict, List, Optional
 from PIL import Image
 
 from core.gemini.markup import _is_empty_response_error, _is_json_parse_error
+from core.gemini.images import annotate_line_numbers, detect_visual_line_spans, draw_grid_on_numbered_image
 from core.gemini.prompts import CHANGE_ORDER_VERIFY_PROMPT, CONTENT_REVIEW_PROMPT_TEMPLATE, PAGE_CHECK_PROMPT, PAGE_ORDER_LINEBREAK_PROMPT, PLUS_POSITION_VERIFY_PROMPT, VERIFY_REVIEW_COMMANDS_PROMPT
 from core.gemini.review.base import _HANGUL_RE, is_retryable_review_error
 
@@ -96,12 +97,22 @@ class ContentReviewMixin:
                     page_obj["previous_error"] = page["previous_error"]
                 if page.get("previous_commands"):
                     page_obj["previous_commands"] = page["previous_commands"]
+                if page.get("verification_feedback"):
+                    page_obj["verification_feedback"] = page["verification_feedback"]
+                img = original_loader(p_no) if (original_loader is not None and p_no > 0) else None
+                is_vert = (str(getattr(self, "orientation", "vertical")).lower() == "vertical")
+                v_lines = len(detect_visual_line_spans(img, vertical_text=is_vert)) if img is not None else len(page.get("lines", {}) or {})
                 wrapped = {f"page{p_no}": page_obj}
-                contents.append(f"### PAGE {p_no} ###\n" + json.dumps(wrapped, ensure_ascii=False, separators=(",", ":")))
-                if original_loader is not None and p_no > 0:
-                    img = original_loader(p_no)
+                contents.append(f"### PAGE {p_no} (target_lines={v_lines}) ###\n" + json.dumps(wrapped, ensure_ascii=False, separators=(",", ":")))
+                if img is not None:
                     if img is not None:
-                        thumb = img.convert("RGB")
+                        num_loader = getattr(self, "_numbered_loader", None)
+                        pre_num = num_loader(p_no) if callable(num_loader) else None
+                        is_vert = (str(getattr(self, "orientation", "vertical")).lower() == "vertical")
+                        if pre_num is not None:
+                            thumb = draw_grid_on_numbered_image(pre_num, img, vertical_text=is_vert)
+                        else:
+                            thumb = annotate_line_numbers(img.convert("RGB"), vertical_text=is_vert, draw_grid=True)
                         if thumb.width > thumb.height * 1.3:
                             if thumb.height > 1400:
                                 r = 1400.0 / thumb.height
@@ -291,18 +302,28 @@ class ContentReviewMixin:
             "type": "OBJECT",
             "properties": {
                 "result": {"type": "STRING"},
-                "reject": {"type": "ARRAY", "items": {"type": "STRING"}},
+                "rejected": {
+                    "type": "ARRAY",
+                    "items": {
+                        "type": "OBJECT",
+                        "properties": {
+                            "id": {"type": "STRING"},
+                            "reason": {"type": "STRING"},
+                        },
+                        "required": ["id", "reason"],
+                    },
+                },
             },
-            "required": ["result", "reject"],
+            "required": ["result", "rejected"],
         }
         prompt = VERIFY_REVIEW_COMMANDS_PROMPT
         bs = max(1, int(batch_size))
         batches = [verify_items[i:i + bs] for i in range(0, len(verify_items), bs)]
-        rejected_ids = set()
+        rejected_reasons = {}
         key_cap = max(1, self.pool.slot_count() * 2) if hasattr(self.pool, "slot_count") else 2
         workers = max(1, min(key_cap, int(max_concurrent), len(batches)))
 
-        def run_verify_resilient(sub_batch: List[Dict], label: str) -> set:
+        def run_verify_resilient(sub_batch: List[Dict], label: str) -> Dict[str, str]:
             contents = ["DATA:"]
             for item in sub_batch:
                 p_no = int(item["page_no"])
@@ -316,7 +337,13 @@ class ContentReviewMixin:
                 if original_loader is not None and p_no > 0:
                     img = original_loader(p_no)
                     if img is not None:
-                        thumb = img.convert("RGB")
+                        num_loader = getattr(self, "_numbered_loader", None)
+                        pre_num = num_loader(p_no) if callable(num_loader) else None
+                        is_vert = (str(getattr(self, "orientation", "vertical")).lower() == "vertical")
+                        if pre_num is not None:
+                            thumb = draw_grid_on_numbered_image(pre_num, img, vertical_text=is_vert)
+                        else:
+                            thumb = annotate_line_numbers(img.convert("RGB"), vertical_text=is_vert, draw_grid=True)
                         if thumb.width > thumb.height * 1.3:
                             if thumb.height > 1400:
                                 r = 1400.0 / thumb.height
@@ -347,17 +374,28 @@ class ContentReviewMixin:
                     mid = len(sub_batch) // 2
                     if log_cb:
                         log_cb(f"[{label}] 응답 오류로 분할 재시도 ({len(sub_batch)} -> {mid} + {len(sub_batch) - mid}): {exc}")
-                    return run_verify_resilient(sub_batch[:mid], f"{label}-1") | run_verify_resilient(sub_batch[mid:], f"{label}-2")
+                    merged_r = run_verify_resilient(sub_batch[:mid], f"{label}-1")
+                    merged_r.update(run_verify_resilient(sub_batch[mid:], f"{label}-2"))
+                    return merged_r
                 if len(sub_batch) == 1 and (_is_empty_response_error(exc) or _is_json_parse_error(exc)):
-                    return set()
+                    return {}
                 raise
             if not isinstance(data, dict):
-                return set()
+                return {}
             if str(data.get("result", "")).strip().lower() == "none":
-                return set()
-            return {str(x).strip().lstrip("<").rstrip(">") for x in (data.get("reject", []) or []) if str(x).strip()}
+                return {}
+            out_rej = {}
+            for item in (data.get("rejected") or data.get("reject") or []):
+                if isinstance(item, dict):
+                    rid = str(item.get("id", "") or "").strip().lstrip("<").rstrip(">")
+                    if rid:
+                        out_rej[rid] = str(item.get("reason", "") or "").strip()
+                elif str(item or "").strip():
+                    rid = str(item).strip().lstrip("<").rstrip(">")
+                    out_rej[rid] = "이미지 대조 불일치"
+            return out_rej
 
-        def run_verify_batch(b_idx: int, batch: List[Dict]) -> set:
+        def run_verify_batch(b_idx: int, batch: List[Dict]) -> Dict[str, str]:
             return run_verify_resilient(batch, f"수정 명령 체크 {b_idx + 1}/{len(batches)}")
 
         done_count = 0
@@ -372,7 +410,7 @@ class ContentReviewMixin:
                 done, pending = wait(pending, timeout=0.25, return_when=FIRST_COMPLETED)
                 for fut in done:
                     try:
-                        rejected_ids.update(fut.result())
+                        rejected_reasons.update(fut.result())
                     except InterruptedError:
                         raise
                     except Exception as exc:
@@ -386,7 +424,7 @@ class ContentReviewMixin:
             raise
         else:
             ex.shutdown(wait=True)
-        return rejected_ids
+        return rejected_reasons
 
 
     def verify_plus_positions(
@@ -397,7 +435,7 @@ class ContentReviewMixin:
         progress_cb: Optional[Callable[[int, int], None]] = None,
         log_cb: Optional[Callable[[str], None]] = None,
         original_loader: Optional[Callable[[int], Optional[Image.Image]]] = None,
-        batch_size: int = 10,
+        batch_size: int = 1,
         temperature: float = 0.0,
         label_prefix: str = "plus 위치 재확인",
     ) -> Dict[str, Dict]:
@@ -413,10 +451,11 @@ class ContentReviewMixin:
                         "type": "OBJECT",
                         "properties": {
                             "id": {"type": "STRING"},
-                            "select": {"type": "STRING"},
+                            "anchor_line": {"type": "INTEGER"},
+                            "position": {"type": "STRING", "enum": ["before", "after"]},
                             "reason": {"type": "STRING"},
                         },
-                        "required": ["id", "select", "reason"],
+                        "required": ["id", "anchor_line", "position", "reason"],
                     },
                 }
             },
@@ -440,7 +479,13 @@ class ContentReviewMixin:
                 if original_loader is not None and p_no > 0:
                     img = original_loader(p_no)
                     if img is not None:
-                        thumb = img.convert("RGB")
+                        num_loader = getattr(self, "_numbered_loader", None)
+                        pre_num = num_loader(p_no) if callable(num_loader) else None
+                        is_vert = (str(getattr(self, "orientation", "vertical")).lower() == "vertical")
+                        if pre_num is not None:
+                            thumb = draw_grid_on_numbered_image(pre_num, img, vertical_text=is_vert)
+                        else:
+                            thumb = annotate_line_numbers(img.convert("RGB"), vertical_text=is_vert, draw_grid=True)
                         if thumb.width > thumb.height * 1.3:
                             if thumb.height > 1400:
                                 r = 1400.0 / thumb.height
@@ -497,10 +542,19 @@ class ContentReviewMixin:
                             if not isinstance(ch, dict):
                                 continue
                             cid = str(ch.get("id", "") or "").strip()
-                            sel = str(ch.get("select", "") or "").strip().lower()
-                            if cid and sel in ("up", "base", "down", "ignore"):
+                            try:
+                                a_ln = int(ch.get("anchor_line", 0))
+                            except (TypeError, ValueError):
+                                a_ln = 0
+                            pos = str(ch.get("position", "") or "").strip().lower()
+                            if pos in ("right", "up", "prev"):
+                                pos = "before"
+                            elif pos in ("left", "down", "next"):
+                                pos = "after"
+                            if cid and a_ln >= 1 and pos in ("before", "after"):
                                 choices_by_id[cid] = {
-                                    "select": sel,
+                                    "anchor_line": a_ln,
+                                    "position": pos,
                                     "reason": str(ch.get("reason", "") or "").strip(),
                                 }
                     except InterruptedError:
@@ -567,7 +621,13 @@ class ContentReviewMixin:
                 if original_loader is not None and p_no > 0:
                     img = original_loader(p_no)
                     if img is not None:
-                        thumb = img.convert("RGB")
+                        num_loader = getattr(self, "_numbered_loader", None)
+                        pre_num = num_loader(p_no) if callable(num_loader) else None
+                        is_vert = (str(getattr(self, "orientation", "vertical")).lower() == "vertical")
+                        if pre_num is not None:
+                            thumb = draw_grid_on_numbered_image(pre_num, img, vertical_text=is_vert)
+                        else:
+                            thumb = annotate_line_numbers(img.convert("RGB"), vertical_text=is_vert, draw_grid=True)
                         if thumb.width > thumb.height * 1.3:
                             if thumb.height > 1400:
                                 r = 1400.0 / thumb.height
@@ -675,7 +735,13 @@ class ContentReviewMixin:
                 if original_loader is not None and p_no > 0:
                     img = original_loader(p_no)
                     if img is not None:
-                        thumb = img.convert("RGB")
+                        num_loader = getattr(self, "_numbered_loader", None)
+                        pre_num = num_loader(p_no) if callable(num_loader) else None
+                        is_vert = (str(getattr(self, "orientation", "vertical")).lower() == "vertical")
+                        if pre_num is not None:
+                            thumb = draw_grid_on_numbered_image(pre_num, img, vertical_text=is_vert)
+                        else:
+                            thumb = annotate_line_numbers(img.convert("RGB"), vertical_text=is_vert, draw_grid=True)
                         if thumb.width > thumb.height * 1.3:
                             if thumb.height > 1400:
                                 r = 1400.0 / thumb.height

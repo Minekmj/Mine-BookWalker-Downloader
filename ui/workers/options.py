@@ -40,6 +40,8 @@ class ProcessOptions:
     gemini_max_retries: int = 3
     gemini_z_threshold: float = 2.5
     gemini_z_retry: bool = False
+    gemini_retry_line_mismatch: bool = False
+    gemini_line_mismatch_batch_size: int = 1
     gemini_on_fail_action: str = "ask"
     gemini_final_review: bool = True
     gemini_review_ocr: bool = True

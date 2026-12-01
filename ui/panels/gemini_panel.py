@@ -17,7 +17,8 @@ from core.gemini import list_gemini_models
 
 GEMINI_MODEL_PRESETS = [
     "gemini-3.1-flash-lite",
-    "gemini-3.5-flash-lite"
+    "gemini-3-flash-preview",
+    "gemini-3.5-flash-lite",
 ]
 
 class GeminiPanel(QWidget):
@@ -111,6 +112,27 @@ class GeminiPanel(QWidget):
 
         root.addStretch()
         self.set_config(initial_settings)
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(50, self._auto_fetch_models)
+
+    def _auto_fetch_models(self):
+        keys = self._key_source.keys() if self._key_source is not None else []
+        if not keys:
+            return
+        try:
+            models = list_gemini_models(keys[0], use_cache=True)
+            if not models:
+                return
+            cur = self.combo_model.currentText().strip()
+            self.combo_model.blockSignals(True)
+            self.combo_model.clear()
+            for m in models:
+                self.combo_model.addItem(m, m)
+            if cur:
+                self.combo_model.setCurrentText(cur)
+            self.combo_model.blockSignals(False)
+        except Exception:
+            pass
 
     def _fetch_models(self):
         keys = self._key_source.keys() if self._key_source is not None else []
@@ -118,7 +140,7 @@ class GeminiPanel(QWidget):
             QMessageBox.warning(self, "안내", "먼저 Gemini API 키를 1개 이상 입력하세요.")
             return
         try:
-            models = list_gemini_models(keys[0])
+            models = list_gemini_models(keys[0], use_cache=False)
             if not models:
                 QMessageBox.information(self, "안내", "사용 가능한 Gemini 모델을 찾지 못했습니다.")
                 return

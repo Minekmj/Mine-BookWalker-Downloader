@@ -252,6 +252,7 @@ class TocReconcileWorkerMixin:
                 progress_cb=on_toc_progress,
                 on_chunk_done=_apply_chunk_changes,
                 log_cb=self._log_and_track,
+                max_concurrent=max(1, int(self.opts.gemini_max_concurrent)),
             )
             self._emit_token_usage(transcriber)
         except Exception as exc:

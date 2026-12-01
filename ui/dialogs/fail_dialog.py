@@ -16,7 +16,9 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from ui.dialogs.live_progress_dialog import _ZoomableImageView
 from ui.panels.gemini_panel import GEMINI_MODEL_PRESETS
+from ui.widgets.line_number_edit import LineNumberPlainTextEdit
 from ui.widgets.vertical_text_view import VerticalTextView
 
 
@@ -33,7 +35,8 @@ class FailureReviewDialog(QDialog):
         self.resize(960, 640)
 
         root = QVBoxLayout(self)
-        root.setSpacing(10)
+        root.setContentsMargins(16, 16, 16, 16)
+        root.setSpacing(12)
 
         info_text = (
             f"페이지: {page_no} ({src_name})  |  "
@@ -51,21 +54,42 @@ class FailureReviewDialog(QDialog):
 
         img_box = QGroupBox("페이지 이미지")
         img_layout = QVBoxLayout(img_box)
+        img_layout.setContentsMargins(12, 16, 12, 12)
+        img_layout.setSpacing(8)
         img_ctrl = QHBoxLayout()
+        img_ctrl.setSpacing(6)
         self.chk_rotate_ccw = QCheckBox("이미지 -90° 회전")
         self.chk_rotate_ccw.toggled.connect(self._render_image)
+        btn_zoom_out = QPushButton("-")
+        btn_zoom_out.setFixedWidth(28)
+        btn_zoom_in = QPushButton("+")
+        btn_zoom_in.setFixedWidth(28)
+        btn_zoom_100 = QPushButton("100%")
+        btn_zoom_fit = QPushButton("맞춤")
+        self.lbl_zoom = QLabel("100%")
+        self.lbl_zoom.setStyleSheet("color: #9ca3af; font-size: 11px;")
         img_ctrl.addWidget(self.chk_rotate_ccw)
         img_ctrl.addStretch()
+        img_ctrl.addWidget(btn_zoom_out)
+        img_ctrl.addWidget(btn_zoom_in)
+        img_ctrl.addWidget(btn_zoom_100)
+        img_ctrl.addWidget(btn_zoom_fit)
+        img_ctrl.addWidget(self.lbl_zoom)
         img_layout.addLayout(img_ctrl)
 
-        self.lbl_img = QLabel()
-        self.lbl_img.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_img.setMinimumSize(340, 400)
-        img_layout.addWidget(self.lbl_img, 1)
+        self.img_view = _ZoomableImageView(on_zoom_changed=lambda z: self.lbl_zoom.setText(f"{int(round(z * 100))}%"))
+        self.img_view.setMinimumSize(340, 400)
+        btn_zoom_out.clicked.connect(lambda: self.img_view.zoom_by(1.0 / 1.2))
+        btn_zoom_in.clicked.connect(lambda: self.img_view.zoom_by(1.2))
+        btn_zoom_100.clicked.connect(self.img_view.reset_actual_size)
+        btn_zoom_fit.clicked.connect(self.img_view.fit_to_view)
+        img_layout.addWidget(self.img_view, 1)
         self._render_image()
 
         txt_box = QGroupBox("추출 결과 (직접 수정 가능)")
         txt_layout = QVBoxLayout(txt_box)
+        txt_layout.setContentsMargins(12, 16, 12, 12)
+        txt_layout.setSpacing(8)
         txt_ctrl = QHBoxLayout()
         self.chk_vertical_text = QCheckBox("글자 세로쓰기 (일본어)")
         self.chk_vertical_text.toggled.connect(self._toggle_vertical_text)
@@ -74,7 +98,7 @@ class FailureReviewDialog(QDialog):
         txt_layout.addLayout(txt_ctrl)
 
         self.txt_stack = QStackedWidget()
-        self.edit_text = QPlainTextEdit()
+        self.edit_text = LineNumberPlainTextEdit()
         self.edit_text.setPlainText(payload.get("current_text", ""))
         self.vert_text = VerticalTextView()
         self.txt_stack.addWidget(self.edit_text)
@@ -106,8 +130,46 @@ class FailureReviewDialog(QDialog):
 
         self.chk_apply_all = QCheckBox("남은 오류 페이지에도 같은 동작 적용")
 
+        from core.gemini import list_gemini_models, parse_api_keys
+        btn_fetch_m = QPushButton("모델 조회")
+        def _fetch_m():
+            keys = parse_api_keys(str(current_settings.get("gemini_api_keys", "")))
+            if not keys:
+                return
+            try:
+                models = list_gemini_models(keys[0], use_cache=False)
+                if models:
+                    cur = self.combo_model.currentText().strip()
+                    self.combo_model.clear()
+                    for m in models:
+                        self.combo_model.addItem(m, m)
+                    if cur:
+                        self.combo_model.setCurrentText(cur)
+            except Exception:
+                pass
+        def _auto_fetch_m():
+            keys = parse_api_keys(str(current_settings.get("gemini_api_keys", "")))
+            if not keys:
+                return
+            try:
+                models = list_gemini_models(keys[0], use_cache=True)
+                if models:
+                    cur = self.combo_model.currentText().strip()
+                    self.combo_model.clear()
+                    for m in models:
+                        self.combo_model.addItem(m, m)
+                    if cur:
+                        self.combo_model.setCurrentText(cur)
+            except Exception:
+                pass
+        btn_fetch_m.clicked.connect(lambda: _fetch_m())
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(50, _auto_fetch_m)
+        m_row = QHBoxLayout()
+        m_row.addWidget(self.combo_model, 1)
+        m_row.addWidget(btn_fetch_m)
         rg.addWidget(QLabel("재시도 모델"), 0, 0)
-        rg.addWidget(self.combo_model, 0, 1)
+        rg.addLayout(m_row, 0, 1)
         rg.addWidget(QLabel("재시도 온도"), 0, 2)
         rg.addWidget(self.spin_temp, 0, 3)
         rg.addWidget(self.chk_apply_all, 0, 4)
@@ -120,7 +182,7 @@ class FailureReviewDialog(QDialog):
         btn_illust = QPushButton("삽화(이미지)로 저장")
         btn_illust.clicked.connect(lambda: self._choose("illustration"))
 
-        btn_keep = QPushButton("텍스트 그대로 계속")
+        btn_keep = QPushButton("수정하기")
         btn_keep.clicked.connect(lambda: self._choose("keep_edited"))
 
         btn_skip = QPushButton("건너뛰기")
@@ -142,20 +204,20 @@ class FailureReviewDialog(QDialog):
         else:
             self.txt_stack.setCurrentWidget(self.edit_text)
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        if hasattr(self, "img_view") and self.img_view._fitted:
+            self.img_view.fit_to_view()
+
     def _render_image(self):
         if self._raw_image is None:
             return
         rgb = self._raw_image.convert("RGB")
-        data = rgb.tobytes("raw", "RGB")
-        qimg = QImage(data, rgb.width, rgb.height, rgb.width * 3, QImage.Format.Format_RGB888)
-        pix = QPixmap.fromImage(qimg.copy())
+        qim = QImage(rgb.tobytes("raw", "RGB"), rgb.width, rgb.height, rgb.width * 3, QImage.Format.Format_RGB888).copy()
+        pix = QPixmap.fromImage(qim)
         if self.chk_rotate_ccw.isChecked():
             pix = pix.transformed(QTransform().rotate(-90), Qt.TransformationMode.SmoothTransformation)
-        target_w = max(360, self.lbl_img.width() or 420)
-        target_h = max(400, self.lbl_img.height() or 500)
-        self.lbl_img.setPixmap(
-            pix.scaled(target_w, target_h, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-        )
+        self.img_view.set_pixmap(pix)
 
     def _choose(self, action: str):
         self._decision = {
