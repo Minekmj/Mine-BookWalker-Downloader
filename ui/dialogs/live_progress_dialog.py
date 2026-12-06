@@ -107,7 +107,8 @@ class _ZoomableImageView(QGraphicsView):
         self._on_zoom_changed = on_zoom_changed
         self.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
         self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
-        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
@@ -124,6 +125,7 @@ class _ZoomableImageView(QGraphicsView):
         self._fitted = True
         self.resetTransform()
         self.fitInView(self._pix_item, Qt.AspectRatioMode.KeepAspectRatio)
+        self.centerOn(self._pix_item)
         self._zoom = self.transform().m11()
         self._notify_zoom()
 
@@ -132,10 +134,11 @@ class _ZoomableImageView(QGraphicsView):
             return
         self._fitted = False
         self.resetTransform()
+        self.centerOn(self._pix_item)
         self._zoom = 1.0
         self._notify_zoom()
 
-    def zoom_by(self, factor: float):
+    def zoom_by(self, factor: float, anchor_mouse: bool = False):
         if self._pix_item.pixmap().isNull():
             return
         new_zoom = self._zoom * factor
@@ -144,6 +147,11 @@ class _ZoomableImageView(QGraphicsView):
         if factor > 1.0 and new_zoom > 10.0:
             return
         self._fitted = False
+        self.setTransformationAnchor(
+            QGraphicsView.ViewportAnchor.AnchorUnderMouse
+            if anchor_mouse
+            else QGraphicsView.ViewportAnchor.AnchorViewCenter
+        )
         self.scale(factor, factor)
         self._zoom = self.transform().m11()
         self._notify_zoom()
@@ -158,9 +166,9 @@ class _ZoomableImageView(QGraphicsView):
             return
         delta = event.angleDelta().y()
         if delta > 0:
-            self.zoom_by(1.15)
+            self.zoom_by(1.15, anchor_mouse=True)
         elif delta < 0:
-            self.zoom_by(1.0 / 1.15)
+            self.zoom_by(1.0 / 1.15, anchor_mouse=True)
         event.accept()
 
     def mouseDoubleClickEvent(self, event):

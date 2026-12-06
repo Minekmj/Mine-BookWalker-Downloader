@@ -162,6 +162,7 @@ class SettingsMixin():
     def _open_gemini_settings(self):
         self._open_advanced_settings(initial_tab=1)
 
+
     def _is_novel(self) -> bool:
         return self.format_combo.currentData() == "novel"
 

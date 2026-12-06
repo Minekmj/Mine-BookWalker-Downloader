@@ -12,7 +12,7 @@ from core.vision.image_utils import load_image_rgb
 from core.vision.novel_detector import SplitPart
 from core.vision.page_pipeline import prepare_text_ocr_image
 from core.config.paths import DIR_BACK_OCR, DIR_EPUB, DIR_OUT
-from core.ocr import apply_local_pre_corrections, merge_consecutive_title_entries, merge_consecutive_title_paragraphs
+from core.ocr import apply_local_pre_corrections, merge_consecutive_title_entries
 
 
 class NovelMixin():
@@ -158,6 +158,9 @@ class NovelMixin():
         if not api_keys:
             raise RuntimeError("Gemini API 키가 입력되지 않았습니다.")
         transcriber = GeminiTranscriber(api_keys=api_keys, model_name=self.opts.gemini_model, rpm_per_key=self.opts.gemini_rpm, temperature=self.opts.gemini_temperature, temp_step=self.opts.gemini_temp_step, max_retries=self.opts.gemini_max_retries, language=self.opts.ocr_language, orientation=self.opts.ocr_orientation, extra_prompts=self.opts.extra_prompts)
+        eff_batch_size = max(1, int(self.opts.gemini_batch_size))
+        eff_concurrent = max(1, int(self.opts.gemini_max_concurrent))
+        engine_label = "Gemini"
         num_dir = (run_tmp if run_tmp is not None else backup_dir) / "_numbered_pages"
         num_dir.mkdir(parents=True, exist_ok=True)
         is_vert = (str(getattr(self.opts, "ocr_orientation", "vertical")).lower() == "vertical")
@@ -196,8 +199,8 @@ class NovelMixin():
         ocr_used_temps: Dict[int, float] = {}
         ocr_total = len(text_targets)
         if text_targets:
-            self.log.emit(f"Gemini OCR 시작: 본문 {ocr_total}페이지 | 묶음 {max(1, int(self.opts.gemini_batch_size))}장 | 동시 요청 {max(1, int(self.opts.gemini_max_concurrent))}")
-            self.progress_stage.emit(f"2/5 Gemini OCR (0/{ocr_total})")
+            self.log.emit(f"{engine_label} OCR 시작: 본문 {ocr_total}페이지 | 묶음 {eff_batch_size}장 | 동시 요청 {eff_concurrent}")
+            self.progress_stage.emit(f"2/5 {engine_label} OCR (0/{ocr_total})")
             self.progress.emit(0, ocr_total)
             lock = threading.Lock()
             ocr_done = 0
@@ -210,32 +213,27 @@ class NovelMixin():
                         if result.ink_ratio >= 0:
                             ocr_ink_ratios[page_no] = result.ink_ratio
                         ocr_used_temps[page_no] = result.used_temp
-                        merged_paras, title_merge_logs = merge_consecutive_title_paragraphs(result.paragraphs)
                         entries_map[page_no] = self._make_text_entry(
                             page_no,
                             source_name,
                             part_index,
                             part,
                             source_key,
-                            merged_paras,
+                            result.paragraphs,
                             fingerprint=fp,
                         )
                         ocr_done += 1
-                        char_count = sum(len(paragraph.plain_text) for paragraph in merged_paras)
+                        char_count = sum(len(paragraph.plain_text) for paragraph in result.paragraphs)
                         log_msg = f"OCR {char_count}자"
-                        if title_merge_logs:
-                            tm_str = "; ".join(title_merge_logs)
-                            self.log.emit(f"[명령어: title 병합] p{page_no}: {tm_str}")
-                            log_msg += f" | 명령어: title 병합 ({tm_str})"
                         self.log.emit(f"[{page_no}/{total}] {log_msg}")
-                        self.page_status.emit(page_no, "성공", log_msg, self._paragraphs_to_editable_text(merged_paras))
-                        self.progress_stage.emit(f"2/5 Gemini OCR ({ocr_done}/{ocr_total})")
+                        self.page_status.emit(page_no, "성공", log_msg, self._paragraphs_to_editable_text(result.paragraphs))
+                        self.progress_stage.emit(f"2/5 {engine_label} OCR ({ocr_done}/{ocr_total})")
                         self.progress.emit(min(ocr_total, ocr_done), ocr_total)
                     save_ocr_backup(backup_dir, [entries_map[index] for index in sorted(entries_map)])
                     self._emit_token_usage(transcriber)
 
             try:
-                _, failed_pages = transcriber.transcribe_pages_parallel(text_targets, batch_size=max(1, int(self.opts.gemini_batch_size)), max_concurrent=self.opts.gemini_max_concurrent, on_batch_done=save_batch, log_cb=self._log_and_track, cancelled_fn=lambda: self._cancelled)
+                _, failed_pages = transcriber.transcribe_pages_parallel(text_targets, batch_size=eff_batch_size, max_concurrent=eff_concurrent, on_batch_done=save_batch, log_cb=self._log_and_track, cancelled_fn=lambda: self._cancelled)
             except InterruptedError:
                 with lock:
                     save_ocr_backup(backup_dir, [entries_map[index] for index in sorted(entries_map)])
@@ -265,7 +263,7 @@ class NovelMixin():
                 ocr_done += 1
                 self.log.emit(f"[OCR 실패] p{page_no}: 원본은 본문 분류로 유지 ({error})")
                 self.page_status.emit(page_no, "실패", f"OCR 실패: {error}", "")
-            self.progress_stage.emit(f"2/5 Gemini OCR ({ocr_total}/{ocr_total})")
+            self.progress_stage.emit(f"2/5 {engine_label} OCR ({ocr_total}/{ocr_total})")
             self.progress.emit(ocr_total, ocr_total)
             if bool(getattr(self.opts, "gemini_retry_line_mismatch", False)) and not self._cancelled:
                 mismatch_targets = []
@@ -295,24 +293,21 @@ class NovelMixin():
                                 exp_c, old_c = mismatch_expected.get(p_no_m, (0, 0))
                                 new_c = len([pr for pr in res_m.paragraphs if pr.plain_text.strip()])
                                 mm_done += 1
-                                if exp_c > 0 and new_c != exp_c:
-                                    self.log.emit(f"[줄 수 불일치 재OCR 미반영] p{p_no_m}: 타겟 {exp_c}줄 != 재OCR {new_c}줄 (기존 {old_c}줄 유지)")
+                                new_diff = abs(new_c - exp_c)
+                                old_diff = abs(old_c - exp_c)
+                                if exp_c > 0 and (new_c == old_c or new_diff >= old_diff):
+                                    self.log.emit(f"[줄 수 불일치 재OCR 미반영] p{p_no_m}: 타겟 {exp_c}줄 / 재OCR {new_c}줄 (기존 {old_c}줄 유지)")
                                 else:
                                     source_name, part_index, part, source_key, _, fp = text_meta[p_no_m]
                                     if res_m.ink_ratio >= 0:
                                         ocr_ink_ratios[p_no_m] = res_m.ink_ratio
                                     ocr_used_temps[p_no_m] = res_m.used_temp
-                                    merged_mm, tm_mm_logs = merge_consecutive_title_paragraphs(res_m.paragraphs)
                                     entries_map[p_no_m] = self._make_text_entry(
-                                        p_no_m, source_name, part_index, part, source_key, merged_mm, fingerprint=fp
+                                        p_no_m, source_name, part_index, part, source_key, res_m.paragraphs, fingerprint=fp
                                     )
                                     mm_msg = f"줄 수 재OCR ({new_c}줄)"
-                                    if tm_mm_logs:
-                                        tm_str = "; ".join(tm_mm_logs)
-                                        self.log.emit(f"[명령어: title 병합] p{p_no_m}: {tm_str}")
-                                        mm_msg += f" | 명령어: title 병합 ({tm_str})"
                                     self.log.emit(f"[줄 수 불일치 재OCR 반영] p{p_no_m}: 이미지 {exp_c}줄 / 기존 {old_c}줄 → {new_c}줄")
-                                    self.page_status.emit(p_no_m, "성공", mm_msg, self._paragraphs_to_editable_text(merged_mm))
+                                    self.page_status.emit(p_no_m, "성공", mm_msg, self._paragraphs_to_editable_text(res_m.paragraphs))
                                 self.progress_stage.emit(f"2/5 줄 수 불일치 개별 재OCR ({mm_done}/{len(mismatch_targets)})")
                                 self.progress.emit(min(len(mismatch_targets), mm_done), len(mismatch_targets))
                             save_ocr_backup(backup_dir, [entries_map[index] for index in sorted(entries_map)])
@@ -349,7 +344,7 @@ class NovelMixin():
         self.progress_stage.emit("4/5 EPUB·파일 생성 중")
         self.progress.emit(0, 2)
         entries = deduplicate_entries([entries_map[index] for index in sorted(entries_map)])
-        title_merge_events = merge_consecutive_title_entries(entries)
+        title_merge_events = merge_consecutive_title_entries(entries) if not self.opts.gemini_final_review else []
         if title_merge_events:
             by_p_tm = {int(e.get("page_no", 0)): e for e in entries if e.get("type") == "text"}
             for p_a, p_b, desc_tm in title_merge_events:

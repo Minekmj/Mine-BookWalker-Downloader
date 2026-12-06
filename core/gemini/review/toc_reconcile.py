@@ -6,7 +6,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from PIL import Image
 
-from core.gemini.markup import _is_json_parse_error
+from core.gemini.markup import _is_empty_response_error, _is_json_parse_error
 from core.gemini.review.base import _HANGUL_RE, is_retryable_review_error
 
 
@@ -58,7 +58,7 @@ class TocReconcileMixin:
             },
             "required": ["promotions", "demotions"],
         }
-        prompt = TOC_RECONCILE_PROMPT + self._extra_prompt("prompt_extra_toc_reconcile") + "DATA: "
+        prompt = self._extra_prompt("prompt_extra_toc_reconcile") + TOC_RECONCILE_PROMPT + "DATA: "
         chunks = [candidates[i:i + 50] for i in range(0, len(candidates), 50)]
         has_hangul_source = any(_HANGUL_RE.search(t) for t in printed_toc) or any(_HANGUL_RE.search(str(c.get("text", ""))) for c in candidates)
         all_promotions: List[Dict] = []
@@ -72,7 +72,7 @@ class TocReconcileMixin:
                 "current_chapters": current_chapters,
                 "candidates": sub_chunk,
             }
-            config = self._make_config(types, 0.0, 8192, schema, "HIGH")
+            config = self._make_config(types, 0.2, 8192, schema, "HIGH")
             contents = [prompt + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))]
             if include_toc_images:
                 for page_no, image in (toc_images or [])[:4]:
@@ -88,12 +88,16 @@ class TocReconcileMixin:
                     log_cb=log_cb,
                     label=label,
                     fast_fail_on_json_error=len(sub_chunk) > 1,
-                    fast_fail_on_empty_streak=2 if len(sub_chunk) > 1 else 0,
+                    fast_fail_on_empty_streak=1 if len(sub_chunk) > 1 else 2,
                 )
                 return data if isinstance(data, dict) else {"promotions": [], "demotions": []}
             except InterruptedError:
                 raise
             except Exception as exc:
+                if len(sub_chunk) == 1 and _is_empty_response_error(exc):
+                    if log_cb:
+                        log_cb(f"[{label}] 빈 응답 반복으로 건너뜀")
+                    return {"promotions": [], "demotions": []}
                 if len(sub_chunk) > 1 and (_is_json_parse_error(exc) or is_retryable_review_error(exc)):
                     mid = len(sub_chunk) // 2
                     if log_cb:
@@ -190,7 +194,7 @@ class TocReconcileMixin:
         sample_images: Optional[List[Tuple[int, str, Image.Image]]] = None,
         cancelled_fn: Optional[Callable[[], bool]] = None,
         log_cb: Optional[Callable[[str], None]] = None,
-        temperature: float = 0.0,
+        temperature: float = 0.2,
         label: str = "구분자·전환기호 규격 통일",
     ) -> Dict:
         if not items:
@@ -225,15 +229,9 @@ class TocReconcileMixin:
             },
             "required": ["select", "demote"],
         }
-        lines = []
-        for it in items:
-            prev_s = it.get("prev_context", "")
-            next_s = it.get("next_context", "")
-            lines.append(
-                f"<{it['id']}> [{it['kind']}] p{it['page_no']}: {it['text']} | prev_2: {json.dumps(prev_s, ensure_ascii=False)} | next_2: {json.dumps(next_s, ensure_ascii=False)}"
-            )
-        prompt = (
-            "あなたは電子書籍の場面転換記号（scene_break）および区分者（bic）の判定・表記統一担当者です。\n"
+        prompt_header = (
+            self._extra_prompt("prompt_extra_toc_reconcile")
+            + "あなたは電子書籍の場面転換記号（scene_break）および区分者（bic）の判定・表記統一担当者です。\n"
             "以下は書籍全体から抽出された <id1>, <id2>, ... 付きの場面転換記号・区分者候補と、その前後2文の文脈（prev_2, next_2）、および各ページ原本画像（PAGE <page_no>）です。\n"
             "【絶対最優先・画像至上主義】\n"
             "- OCRテキストの表記（例：◇◆、◇、◇ ◆ ◇ 等）は誤認識が多いため絶対に信用しないでください。必ず添付されたページ原本画像（PAGE <page_no>）に実際に印刷されている記号の形・個数・色（白◇/黒◆）だけを100%基準にして判定してください！\n"
@@ -247,27 +245,79 @@ class TocReconcileMixin:
             "1. 1, 2, 3 や 一, 二, 三 のような連番や、画像上で明らかに異なる種類の記号まで無理に同じグループに混ぜないでください。\n"
             "2. すでにグループ内の全IDが完全に同じ表記で統一されているグループや、単独で統一不要なIDはselect配列に含めないでください。\n"
             "3. selectには原本の記号のみを入れ、reasonは簡潔な韓国語（한국어）で記述してください。\n"
-            "DATA:\n" + "\n".join(lines)
+            + "DATA:\n"
         )
-        config = self._make_config(types, float(temperature), 8192, schema, "HIGH")
-        contents = [prompt]
-        for p_no, sample_txt, image in (sample_images or [])[:30]:
-            thumb = image.convert("RGB")
-            thumb.thumbnail((900, 1200), Image.Resampling.LANCZOS)
-            buf = io.BytesIO()
-            thumb.save(buf, format="JPEG", quality=80, optimize=True)
-            contents.append(f"PAGE {p_no} ({sample_txt})")
-            contents.append(types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg"))
-        data = self._generate_json_with_retry(
-            contents=contents,
-            config=config,
-            cancelled_fn=cancelled_fn,
-            log_cb=log_cb,
-            label=label,
-        )
-        if not isinstance(data, dict):
-            return {"select": [], "demote": []}
-        return {
-            "select": list(data.get("select", []) or []),
-            "demote": list(data.get("demote", []) or []),
-        }
+
+        def run_chunk_resilient(sub_items: List[Dict], sub_imgs: List[Tuple[int, str, Image.Image]], chunk_label: str) -> Dict:
+            lines = []
+            for it in sub_items:
+                prev_s = it.get("prev_context", "")
+                next_s = it.get("next_context", "")
+                lines.append(
+                    f"<{it['id']}> [{it['kind']}] p{it['page_no']}: {it['text']} | prev_2: {json.dumps(prev_s, ensure_ascii=False)} | next_2: {json.dumps(next_s, ensure_ascii=False)}"
+                )
+            config = self._make_config(types, float(temperature), 8192, schema, "HIGH")
+            contents = [prompt_header + "\n".join(lines)]
+            for p_no, sample_txt, image in sub_imgs[:30]:
+                thumb = image.convert("RGB")
+                thumb.thumbnail((900, 1200), Image.Resampling.LANCZOS)
+                buf = io.BytesIO()
+                thumb.save(buf, format="JPEG", quality=80, optimize=True)
+                contents.append(f"PAGE {p_no} ({sample_txt})")
+                contents.append(types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg"))
+            can_split = len(sub_items) > 1
+            try:
+                data = self._generate_json_with_retry(
+                    contents=contents,
+                    config=config,
+                    cancelled_fn=cancelled_fn,
+                    log_cb=log_cb,
+                    label=chunk_label,
+                    fast_fail_on_json_error=can_split,
+                    fast_fail_on_empty_streak=1 if can_split else 2,
+                )
+                if not isinstance(data, dict):
+                    return {"select": [], "demote": []}
+                return {
+                    "select": list(data.get("select", []) or []),
+                    "demote": list(data.get("demote", []) or []),
+                }
+            except InterruptedError:
+                raise
+            except Exception as exc:
+                if can_split and (_is_json_parse_error(exc) or is_retryable_review_error(exc)):
+                    mid = len(sub_items) // 2
+                    l_items, r_items = sub_items[:mid], sub_items[mid:]
+                    l_pages = {int(it["page_no"]) for it in l_items}
+                    r_pages = {int(it["page_no"]) for it in r_items}
+                    l_imgs = [im for im in sub_imgs if int(im[0]) in l_pages]
+                    r_imgs = [im for im in sub_imgs if int(im[0]) in r_pages]
+                    if log_cb:
+                        log_cb(f"[{chunk_label}] 문자열/변환 오류로 분할 재시도 ({len(sub_items)} -> {mid} + {len(sub_items) - mid}): {exc}")
+                    l_res = run_chunk_resilient(l_items, l_imgs, f"{chunk_label}-1")
+                    r_res = run_chunk_resilient(r_items, r_imgs, f"{chunk_label}-2")
+                    merged_select = list(l_res.get("select", []))
+                    by_sym = {str(g.get("select", "")): g for g in merged_select if g.get("select")}
+                    for g in r_res.get("select", []):
+                        sym = str(g.get("select", ""))
+                        if sym and sym in by_sym:
+                            existing_t = list(by_sym[sym].get("target", []) or [])
+                            for tid in (g.get("target", []) or []):
+                                if tid not in existing_t:
+                                    existing_t.append(tid)
+                            by_sym[sym]["target"] = existing_t
+                        else:
+                            merged_select.append(g)
+                            if sym:
+                                by_sym[sym] = g
+                    return {
+                        "select": merged_select,
+                        "demote": list(l_res.get("demote", [])) + list(r_res.get("demote", [])),
+                    }
+                if not can_split and (_is_empty_response_error(exc) or _is_json_parse_error(exc)):
+                    if log_cb:
+                        log_cb(f"[{chunk_label}] 단일 항목 오류 반복으로 건너뜀: {exc}")
+                    return {"select": [], "demote": []}
+                raise
+
+        return run_chunk_resilient(list(items), list(sample_images or []), label)

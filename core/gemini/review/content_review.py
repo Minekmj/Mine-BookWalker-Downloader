@@ -56,9 +56,9 @@ class ContentReviewMixin:
         }
         checks_text = " / ".join(check_names.get(item, item) for item in checks)
         if order_linebreak_only:
-            prompt = PAGE_ORDER_LINEBREAK_PROMPT
+            prompt = self._extra_prompt("prompt_extra_order_linebreak") + PAGE_ORDER_LINEBREAK_PROMPT
         else:
-            prompt = CONTENT_REVIEW_PROMPT_TEMPLATE.format(checks_text=checks_text) + self._extra_prompt("prompt_extra_content_review") + "DATA: "
+            prompt = self._extra_prompt("prompt_extra_content_review") + CONTENT_REVIEW_PROMPT_TEMPLATE.format(checks_text=checks_text) + "DATA: "
         batches: List[List[Dict]] = []
         cur_batch: List[Dict] = []
         cur_chars = 0
@@ -124,7 +124,7 @@ class ContentReviewMixin:
                         contents.append(types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg"))
             cfg_kwargs = {
                 "system_instruction": prompt,
-                "temperature": 0.5,
+                "temperature": 0.2,
                 "max_output_tokens": 32768,
                 "response_mime_type": "application/json",
             }
@@ -316,7 +316,7 @@ class ContentReviewMixin:
             },
             "required": ["result", "rejected"],
         }
-        prompt = VERIFY_REVIEW_COMMANDS_PROMPT
+        prompt = self._extra_prompt("prompt_extra_verify_commands") + VERIFY_REVIEW_COMMANDS_PROMPT
         bs = max(1, int(batch_size))
         batches = [verify_items[i:i + bs] for i in range(0, len(verify_items), bs)]
         rejected_reasons = {}
@@ -436,7 +436,7 @@ class ContentReviewMixin:
         log_cb: Optional[Callable[[str], None]] = None,
         original_loader: Optional[Callable[[int], Optional[Image.Image]]] = None,
         batch_size: int = 1,
-        temperature: float = 0.0,
+        temperature: float = 0.2,
         label_prefix: str = "plus 위치 재확인",
     ) -> Dict[str, Dict]:
         if not plus_items:
@@ -497,7 +497,7 @@ class ContentReviewMixin:
                         contents.append(types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg"))
             config = self._make_config(types, float(temperature), 8192, schema, "HIGH")
             if hasattr(config, "model_copy"):
-                config = config.model_copy(update={"system_instruction": PLUS_POSITION_VERIFY_PROMPT})
+                config = config.model_copy(update={"system_instruction": self._extra_prompt("prompt_extra_plus_verify") + PLUS_POSITION_VERIFY_PROMPT})
             try:
                 data = self._generate_json_with_retry(
                     contents=contents,
@@ -581,7 +581,7 @@ class ContentReviewMixin:
         log_cb: Optional[Callable[[str], None]] = None,
         original_loader: Optional[Callable[[int], Optional[Image.Image]]] = None,
         batch_size: int = 3,
-        temperature: float = 1.0,
+        temperature: float = 0.2,
         label_prefix: str = "change 순서 재확인",
     ) -> Dict[str, Dict]:
         if not change_items:
@@ -639,7 +639,7 @@ class ContentReviewMixin:
                         contents.append(types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg"))
             config = self._make_config(types, float(temperature), 8192, schema, "HIGH")
             if hasattr(config, "model_copy"):
-                config = config.model_copy(update={"system_instruction": CHANGE_ORDER_VERIFY_PROMPT})
+                config = config.model_copy(update={"system_instruction": self._extra_prompt("prompt_extra_change_verify") + CHANGE_ORDER_VERIFY_PROMPT})
             try:
                 data = self._generate_json_with_retry(
                     contents=contents,
@@ -720,7 +720,7 @@ class ContentReviewMixin:
         key_cap = max(1, self.pool.slot_count() * 2) if hasattr(self.pool, "slot_count") else 2
         workers = max(1, min(key_cap, int(max_concurrent), total_batches))
 
-        prompt = PAGE_CHECK_PROMPT
+        prompt = self._extra_prompt("prompt_extra_page_check") + PAGE_CHECK_PROMPT
 
         failed_map: Dict[int, str] = {}
         done_count = 0

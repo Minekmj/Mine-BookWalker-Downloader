@@ -103,7 +103,7 @@ class RunMixin():
         if is_novel:
             keys = parse_api_keys(str(self.adv.get("gemini_api_keys", "")))
             if not keys:
-                QMessageBox.warning(self, "안내", "'Gemini API 키 · 속도 설정...' 버튼을 눌러 API 키를 입력하세요.")
+                QMessageBox.warning(self, "안내", "'이미지 to EPUB 설정' → [Gemini 키] 탭에서 API 키를 입력하세요.")
                 return
 
         self.settingsChanged.emit()
@@ -133,7 +133,7 @@ class RunMixin():
             gemini_review_batch_size=max(1, min(30, int(self.adv.get("gemini_review_batch_size", 15)))),
             gemini_illust_toc_batch_size=max(1, min(20, int(self.adv.get("gemini_illust_toc_batch_size", 5)))),
             gemini_missing_toc_batch_size=max(1, min(20, int(self.adv.get("gemini_missing_toc_batch_size", 8)))),
-            extra_prompts={k: str(self.adv.get(k, "") or "").strip() for k in ("prompt_extra_ocr", "prompt_extra_content_review", "prompt_extra_toc_reconcile", "prompt_extra_illust_toc", "prompt_extra_missing_toc", "prompt_extra_structure_audit")},
+            extra_prompts={k: str(self.adv.get(k, "") or "").strip() for k in ("prompt_extra_ocr", "prompt_extra_content_review", "prompt_extra_order_linebreak", "prompt_extra_verify_commands", "prompt_extra_plus_verify", "prompt_extra_change_verify", "prompt_extra_page_check", "prompt_extra_toc_reconcile", "prompt_extra_illust_toc", "prompt_extra_missing_toc", "prompt_extra_structure_audit")},
             illust_sensitivity=str(self.adv.get("illust_sensitivity", "normal")), scene_break_style=str(self.adv.get("scene_break_style", "stars")),
             resume_from_backup=bool(self.adv.get("resume_from_backup", True)), book_title=title, make_epub=bool(self.adv.get("make_epub", True)),
             epub_writing_mode=str(self.adv.get("epub_writing_mode", "horizontal")), epub_design=dict(self.adv), save_txt_folder=bool(self.adv.get("save_txt_folder", True)),

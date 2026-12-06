@@ -17,6 +17,7 @@ def is_retryable_review_error(exc: Exception) -> bool:
         "429", "resource_exhausted", "rate limit", "quota", "too many requests",
         "timeout", "timed out", "connection", "reset", "temporarily", "broken pipe", "remoteprotocol", "eof", "ssl", "closed", "disconnect", "aborted",
         "empty", "비어", "expecting value", "unterminated", "json",
+        "context size", "exceeds the available",
     )
     return any(tok in s for tok in tokens)
 
@@ -24,7 +25,16 @@ def is_retryable_review_error(exc: Exception) -> bool:
 class ReviewBaseMixin:
     def _extra_prompt(self, key: str) -> str:
         val = str((getattr(self, "extra_prompts", None) or {}).get(key, "") or "").strip()
-        return f"\n[사용자 추가 요청사항]\n{val}\n" if val else ""
+        if not val:
+            return ""
+        return (
+            "==================================================\n"
+            "[최우선 절대 준수 규칙 · 사용자 추가 요청사항]\n"
+            "아래 사용자 규칙은 기본 프롬프트의 모든 지시·예외·강등/통일/분류 규칙보다 무조건 최우선으로 적용됩니다. "
+            "기본 지시와 충돌할 경우 반드시 아래 사용자 규칙을 따르세요:\n"
+            f"{val}\n"
+            "==================================================\n"
+        )
 
     @staticmethod
     def _unrestricted_safety_settings(types_mod):
@@ -81,7 +91,7 @@ class ReviewBaseMixin:
         label: str = "검수",
         max_attempts: Optional[int] = None,
         fast_fail_on_json_error: bool = False,
-        fast_fail_on_empty_streak: int = 0,
+        fast_fail_on_empty_streak: int = 2,
     ):
         attempts = max(1, int(max_attempts if max_attempts is not None else self.max_retries))
         last_exc: Optional[Exception] = None

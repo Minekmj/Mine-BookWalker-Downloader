@@ -399,7 +399,7 @@ class TocReconcileWorkerMixin:
         from concurrent.futures import ThreadPoolExecutor, as_completed
         import random
 
-        temps = [0.0, 0.2, 0.3]
+        temps = [0.2, 0.2, 0.2]
         run_results = []
         try:
             with ThreadPoolExecutor(max_workers=3) as ex:

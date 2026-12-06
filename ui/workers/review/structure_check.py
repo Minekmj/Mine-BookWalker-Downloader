@@ -7,7 +7,7 @@ from core.export.epub.headings import is_printed_toc_page, is_toc_title_text
 from core.export.epub.styles import EpubDesignConfig
 from core.export.epub.text_utils import _plain_key
 from core.export.exporters import export_light_novel, save_ocr_backup
-from core.ocr import OCRParagraph, TextSpan
+from core.ocr import OCRParagraph, TextSpan, merge_consecutive_title_entries
 from core.vision.image_utils import get_image_size, load_entry_image
 
 
@@ -63,6 +63,22 @@ class StructureCheckWorkerMixin:
             entries[:] = ordered
             if self._cancelled:
                 return
+
+        if not self._cancelled:
+            tm_events = merge_consecutive_title_entries(ordered)
+            if tm_events:
+                by_p_tm = {int(e.get("page_no", 0)): e for e in ordered if e.get("type") == "text"}
+                for p_a, p_b, desc_tm in tm_events:
+                    self.log.emit(f"[명령어: title 병합] p{p_a}" + (f"+p{p_b}" if p_b != p_a else "") + f": {desc_tm}")
+                    for p_upd in ({p_a, p_b}):
+                        ent_upd = by_p_tm.get(p_upd)
+                        if ent_upd is not None:
+                            self.page_status.emit(p_upd, "성공", f"명령어: title 병합 ({desc_tm})", self._paragraphs_to_editable_text(ent_upd.get("paragraphs", [])))
+                ordered = deduplicate_entries(sorted(ordered, key=lambda entry: int(entry.get("page_no", 0))))
+                save_ocr_backup(backup_dir, ordered)
+                _, chapters = export_light_novel(DIR_OUT, epub_path.stem, ordered, epub_path, self.opts.save_txt_folder, True, design)
+                self.chapters_updated.emit([c.title for c in chapters if c.title])
+                entries[:] = ordered
             
         if (self.opts.gemini_review_toc or self.opts.gemini_review_headings) and not self._cancelled:
             ordered, chapters = self._unify_dividers_and_scene_breaks(transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design)

@@ -7,7 +7,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from PIL import Image
 
-from core.gemini.markup import _is_json_parse_error
+from core.gemini.markup import _is_empty_response_error, _is_json_parse_error
 from core.gemini.review.base import is_retryable_review_error
 
 
@@ -44,10 +44,10 @@ class IllustTocMixin:
             },
             "required": ["pages"],
         }
-        prompt = ILLUST_TOC_DETECT_PROMPT + self._extra_prompt("prompt_extra_illust_toc")
+        prompt = self._extra_prompt("prompt_extra_illust_toc") + ILLUST_TOC_DETECT_PROMPT
 
         def run_batch_resilient(sub_batch: List[Tuple[int, Image.Image]], label: str) -> List[Dict]:
-            config = self._make_config(types, 0.0, 8192, schema, "HIGH")
+            config = self._make_config(types, 0.2, 8192, schema, "HIGH")
             contents = [prompt]
             for page_no, image in sub_batch:
                 thumb = image.convert("RGB")
@@ -64,7 +64,7 @@ class IllustTocMixin:
                     log_cb=log_cb,
                     label=label,
                     fast_fail_on_json_error=len(sub_batch) > 1,
-                    fast_fail_on_empty_streak=2 if len(sub_batch) > 1 else 0,
+                    fast_fail_on_empty_streak=1 if len(sub_batch) > 1 else 2,
                 )
                 return list((data.get("pages", []) if isinstance(data, dict) else []) or [])
             except InterruptedError:
@@ -75,6 +75,10 @@ class IllustTocMixin:
                     if log_cb:
                         log_cb(f"[{label}] 문자열/변환 오류로 분할 재시도 ({len(sub_batch)} -> {mid} + {len(sub_batch) - mid}): {exc}")
                     return run_batch_resilient(sub_batch[:mid], f"{label}-1") + run_batch_resilient(sub_batch[mid:], f"{label}-2")
+                if len(sub_batch) == 1 and _is_empty_response_error(exc):
+                    if log_cb:
+                        log_cb(f"[{label}] p{sub_batch[0][0]} 빈 응답 반복으로 건너뜀")
+                    return []
                 raise
 
         valid_pages = {int(p) for p, _ in illust_pages}
@@ -171,9 +175,9 @@ class IllustTocMixin:
             },
             "required": ["approved"],
         }
-        prompt = ILLUST_TOC_VALIDATE_PROMPT + self._extra_prompt("prompt_extra_illust_toc") + "DATA: "
+        prompt = self._extra_prompt("prompt_extra_illust_toc") + ILLUST_TOC_VALIDATE_PROMPT + "DATA: "
         payload = {"existing_chapters": existing_chapters, "candidates": candidates}
-        config = self._make_config(types, 0.0, 4096, schema, "HIGH")
+        config = self._make_config(types, 0.2, 4096, schema, "HIGH")
         data = self._generate_json_with_retry(
             contents=prompt + json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
             config=config,

@@ -24,8 +24,8 @@ class StructureAuditMixin:
             "saved_epub": epub_structure,
         }
         prompt = (
-            STRUCTURE_AUDIT_PROMPT
-            + self._extra_prompt("prompt_extra_structure_audit")
+            self._extra_prompt("prompt_extra_structure_audit")
+            + STRUCTURE_AUDIT_PROMPT
             + "DATA: "
             + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         )
@@ -135,7 +135,7 @@ class StructureAuditMixin:
             },
             "required": ["issues", "fixes"],
         }
-        config = self._make_config(types, 0.0, 16384, schema, "HIGH")
+        config = self._make_config(types, 0.2, 16384, schema, "HIGH")
         contents = [prompt]
         for page_no, image in toc_images or []:
             buffer = io.BytesIO()

@@ -56,7 +56,7 @@ class GeminiTranscriber(ReviewMixin):
             )
         ]
         kwargs = {
-            "system_instruction": build_transcribe_system_prompt(self.language, self.orientation) + self._extra_prompt("prompt_extra_ocr"),
+            "system_instruction": self._extra_prompt("prompt_extra_ocr") + build_transcribe_system_prompt(self.language, self.orientation),
             "temperature": float(max(0.0, min(1.5, temperature))),
             "max_output_tokens": 32768,
             "response_mime_type": "application/json",

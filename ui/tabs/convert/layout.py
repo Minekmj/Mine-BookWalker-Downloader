@@ -104,6 +104,7 @@ class LayoutMixin():
         novel_layout = QVBoxLayout(self.novel_box)
         novel_layout.setContentsMargins(12, 18, 12, 12)
         novel_layout.setSpacing(10)
+
         self.chk_trim = QCheckBox("삽화 여백 제거")
         self.chk_trim.setChecked(True)
         self.chk_trim.toggled.connect(self._on_preprocess_changed)

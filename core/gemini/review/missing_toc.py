@@ -5,7 +5,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from PIL import Image
 
-from core.gemini.markup import _is_json_parse_error
+from core.gemini.markup import _is_empty_response_error, _is_json_parse_error
 from core.gemini.review.base import _HANGUL_RE, is_retryable_review_error
 
 
@@ -55,11 +55,11 @@ class MissingTocMixin:
             },
             "required": ["found"],
         }
-        prompt_prefix = MISSING_TOC_PROMPT + self._extra_prompt("prompt_extra_missing_toc") + "DATA: "
+        prompt_prefix = self._extra_prompt("prompt_extra_missing_toc") + MISSING_TOC_PROMPT + "DATA: "
 
         def run_range_resilient(sub_meta: List[Dict], sub_imgs: List[Tuple[int, Image.Image]], label: str) -> List[Dict]:
             payload = {"missing_titles": missing_titles, "pages": sub_meta}
-            config = self._make_config(types, 0.0, 16384, schema, "HIGH")
+            config = self._make_config(types, 0.2, 16384, schema, "HIGH")
             contents = [prompt_prefix + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))]
             for page_no, image in sub_imgs:
                 thumb = image.convert("RGB")
@@ -77,7 +77,7 @@ class MissingTocMixin:
                     log_cb=log_cb,
                     label=label,
                     fast_fail_on_json_error=can_split,
-                    fast_fail_on_empty_streak=2 if can_split else 0,
+                    fast_fail_on_empty_streak=1 if can_split else 2,
                 )
                 return list((data.get("found", []) if isinstance(data, dict) else []) or [])
             except InterruptedError:
@@ -98,6 +98,10 @@ class MissingTocMixin:
                     if log_cb:
                         log_cb(f"[{label}] 문자열/변환 오류로 분할 재시도: {exc}")
                     return run_range_resilient(l_meta, l_imgs, f"{label}-1") + run_range_resilient(r_meta, r_imgs, f"{label}-2")
+                if not can_split and _is_empty_response_error(exc):
+                    if log_cb:
+                        log_cb(f"[{label}] 빈 응답 반복으로 건너뜀")
+                    return []
                 raise
 
         raw_found = run_range_resilient(range_pages_meta, list(range_images or []), "누락 목차 구간 탐색")

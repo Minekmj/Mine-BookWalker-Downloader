@@ -34,6 +34,7 @@ class AdvancedSettingsDialog(QDialog):
         self.current_settings = dict(current_settings)
         root = QVBoxLayout(self)
         root.setSpacing(10)
+
         self.tabs = QTabWidget()
         self.api_key_panel = ApiKeyPanel(current_settings)
         self.tabs.addTab(self.api_key_panel, "Gemini 키")

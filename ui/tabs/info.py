@@ -2,8 +2,15 @@ from PySide6.QtCore import QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QGroupBox, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
 
-version = "v0.2.0"
+version = "v0.2.1"
 update = """
+_v0.2.1__
+변경
+    * 이미지 줄 메기기 기능이 제대로 작동 하지 않는 문제 해결
+    * 사용자 요청 사항으 ㄹ무시하는 문제 일부 해결
+    * 재OCR 시 줄을 더 가까운 걸로 지정하게 변경
+    * 사용자 요청 사항 지정 다양화
+
 _v0.2.0__
 변경
     * 기존 검수 시 완전히 다른 문장으로 고쳐버리는 문제 수정

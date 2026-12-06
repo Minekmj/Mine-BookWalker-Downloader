@@ -37,7 +37,7 @@ def detect_visual_line_spans(img: Image.Image, vertical_text: bool = True):
             raw_runs.append((s, w - 1))
         if not raw_runs:
             return []
-        gap_tol = max(4, int(round(w * 0.008)))
+        gap_tol = max(2, int(round(w * 0.004)))
         merged = [raw_runs[0]]
         for rs, re_ in raw_runs[1:]:
             ps, pe = merged[-1]
@@ -49,6 +49,32 @@ def detect_visual_line_spans(img: Image.Image, vertical_text: bool = True):
         for rs, re_ in merged:
             if (re_ - rs + 1) >= 3 and int(ink[rs:re_ + 1].sum()) >= 12:
                 spans.append((rs, re_))
+        if len(spans) >= 3:
+            widths = sorted(re_ - rs + 1 for rs, re_ in spans)
+            med_w = widths[len(widths) // 2]
+            split_spans = []
+            def _split_wide(rs: int, re_: int):
+                sw = re_ - rs + 1
+                if sw <= max(int(med_w * 1.65), med_w + 8):
+                    split_spans.append((rs, re_))
+                    return
+                margin = max(3, int(med_w * 0.35))
+                lo, hi = rs + margin, re_ - margin
+                if lo >= hi:
+                    split_spans.append((rs, re_))
+                    return
+                seg = ink[lo:hi + 1]
+                v_rel = int(np.argmin(seg))
+                v_idx = lo + v_rel
+                peak = int(np.max(ink[rs:re_ + 1]))
+                if int(ink[v_idx]) <= max(3, int(peak * 0.28)):
+                    _split_wide(rs, max(rs, v_idx - 1))
+                    _split_wide(min(re_, v_idx + 1), re_)
+                else:
+                    split_spans.append((rs, re_))
+            for rs, re_ in spans:
+                _split_wide(rs, re_)
+            spans = [(rs, re_) for rs, re_ in split_spans if (re_ - rs + 1) >= 3 and int(ink[rs:re_ + 1].sum()) >= 12]
         spans.sort(key=lambda it: it[0], reverse=True)
         return spans
     else:
@@ -140,14 +166,28 @@ def annotate_line_numbers(img: Image.Image, vertical_text: bool = True, draw_gri
         return rgb
     w, h = rgb.size
     if vertical_text:
-        hdr_h = max(32, min(44, int(round(h * 0.032))))
+        hdr_h = max(24, min(48, int(round(h * 0.034))))
         canvas = Image.new("RGB", (w, h + hdr_h), (255, 255, 255))
         canvas.paste(rgb, (0, hdr_h))
         draw = ImageDraw.Draw(canvas)
         if draw_grid:
             _draw_grid_lines_on_canvas(canvas, spans, vertical_text=True, hdr_or_side=hdr_h)
         draw.line([(0, hdr_h - 2), (w, hdr_h - 2)], fill=(0, 0, 0), width=2)
-        font = _load_banner_font(max(15, min(24, int(round(hdr_h * 0.56)))))
+        centers = [(x0 + x1) // 2 for x0, x1 in spans]
+        min_gap = min((abs(centers[i] - centers[i + 1]) for i in range(len(centers) - 1)), default=w)
+        font_sz = max(9, min(24, int(round(hdr_h * 0.56))))
+        max_label = str(len(spans))
+        font = _load_banner_font(font_sz)
+        while font_sz > 8:
+            font = _load_banner_font(font_sz)
+            try:
+                bb = draw.textbbox((0, 0), max_label, font=font)
+                mw = bb[2] - bb[0]
+            except Exception:
+                mw = len(max_label) * (font_sz * 0.65)
+            if mw <= max(8, min_gap - 4):
+                break
+            font_sz -= 1
         for num, (x0, x1) in enumerate(spans, start=1):
             cx = (x0 + x1) // 2
             label = str(num)
@@ -161,14 +201,28 @@ def annotate_line_numbers(img: Image.Image, vertical_text: bool = True, draw_gri
             draw.text((tx, ty), label, fill=(0, 0, 0), font=font)
         return canvas
     else:
-        side_w = max(34, min(48, int(round(w * 0.042))))
+        side_w = max(26, min(50, int(round(w * 0.042))))
         canvas = Image.new("RGB", (w + side_w, h), (255, 255, 255))
         canvas.paste(rgb, (side_w, 0))
         draw = ImageDraw.Draw(canvas)
         if draw_grid:
             _draw_grid_lines_on_canvas(canvas, spans, vertical_text=False, hdr_or_side=side_w)
         draw.line([(side_w - 2, 0), (side_w - 2, h)], fill=(0, 0, 0), width=2)
-        font = _load_banner_font(max(14, min(22, int(round(side_w * 0.48)))))
+        centers = [(y0 + y1) // 2 for y0, y1 in spans]
+        min_gap = min((abs(centers[i] - centers[i + 1]) for i in range(len(centers) - 1)), default=h)
+        font_sz = max(9, min(22, int(round(side_w * 0.48))))
+        max_label = str(len(spans))
+        font = _load_banner_font(font_sz)
+        while font_sz > 8:
+            font = _load_banner_font(font_sz)
+            try:
+                bb = draw.textbbox((0, 0), max_label, font=font)
+                mw, mh = bb[2] - bb[0], bb[3] - bb[1]
+            except Exception:
+                mw, mh = len(max_label) * (font_sz * 0.65), font_sz
+            if mh <= max(8, min_gap - 3) and mw <= max(10, side_w - 6):
+                break
+            font_sz -= 1
         for num, (y0, y1) in enumerate(spans, start=1):
             cy = (y0 + y1) // 2
             label = str(num)

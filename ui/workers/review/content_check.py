@@ -1,4 +1,3 @@
-from core.ocr import merge_consecutive_title_entries, merge_consecutive_title_paragraphs
 from difflib import SequenceMatcher
 import re
 import unicodedata
@@ -783,7 +782,6 @@ class ContentCheckWorkerMixin:
                         if ite:
                             np_obj.is_toc_entry = True
                             np_obj.block_type = bt
-                new_paras, tm_logs_rev = merge_consecutive_title_paragraphs(new_paras)
                 entry["paragraphs"] = new_paras
                 entry["ocr_error"] = ""
                 old_line_map = self._paragraphs_to_line_dict(old_paras)
@@ -814,10 +812,6 @@ class ContentCheckWorkerMixin:
                         })
                 changed += 1
                 reason = format_commands_ko(cmd_descs)
-                if tm_logs_rev:
-                    tm_s = "; ".join(tm_logs_rev)
-                    reason = (reason + " | " if reason else "") + f"명령어: title 병합 ({tm_s})"
-                    self.log.emit(f"[명령어: title 병합] p{page_no}: {tm_s}")
                 prev_commands_by_page.setdefault(page_no, []).append(f"{pass_no}회차: {reason}" if reason else f"{pass_no}회차 수정")
                 page_select[page_no] = f"수정 반영 ({reason})" if reason else "수정 반영"
                 msg_ok = f"[Gemini 수정 반영] p{page_no}" + (f": {reason}" if reason else "")
@@ -831,15 +825,6 @@ class ContentCheckWorkerMixin:
                 self.log.emit("Gemini 최종 내용 검수: 적용할 수정 사항이 없습니다.")
                 break
             ordered = deduplicate_entries(sorted(ordered, key=lambda entry: int(entry.get("page_no", 0))))
-            tm_cross = merge_consecutive_title_entries(ordered)
-            if tm_cross:
-                by_p_c = {int(e.get("page_no", 0)): e for e in ordered if e.get("type") == "text"}
-                for p_a, p_b, desc_tm in tm_cross:
-                    self.log.emit(f"[명령어: title 병합] p{p_a}" + (f"+p{p_b}" if p_b != p_a else "") + f": {desc_tm}")
-                    for p_upd in ({p_a, p_b}):
-                        ent_upd = by_p_c.get(p_upd)
-                        if ent_upd is not None:
-                            self.page_status.emit(p_upd, "성공", f"명령어: title 병합 ({desc_tm})", self._paragraphs_to_editable_text(ent_upd.get("paragraphs", [])))
             save_ocr_backup(backup_dir, ordered)
             _, chapters = export_light_novel(DIR_OUT, epub_path.stem, ordered, epub_path, self.opts.save_txt_folder, True, design)
             self.chapters_updated.emit([c.title for c in chapters if c.title])
@@ -906,7 +891,7 @@ class ContentCheckWorkerMixin:
             return ordered, chapters, False
 
         pv_bs = 1
-        temps = [1.0, 1.0, 1.0, 1.0, 1.0]
+        temps = [0.2, 0.2, 0.2, 0.2, 0.2]
         total_votes = len(temps)
         self.progress_stage.emit(f"5/5 plus 삽입 위치 확인 (0/{total_votes})")
         self.progress.emit(0, total_votes)
@@ -1022,7 +1007,6 @@ class ContentCheckWorkerMixin:
 
         if moved_pages > 0:
             ordered = deduplicate_entries(sorted(ordered, key=lambda entry: int(entry.get("page_no", 0))))
-            merge_consecutive_title_entries(ordered)
             save_ocr_backup(backup_dir, ordered)
             _, chapters = export_light_novel(DIR_OUT, epub_path.stem, ordered, epub_path, self.opts.save_txt_folder, True, design)
             self.chapters_updated.emit([c.title for c in chapters if c.title])
@@ -1068,7 +1052,7 @@ class ContentCheckWorkerMixin:
             return ordered, chapters, False
 
         cv_bs = 3
-        temps = [1.0, 1.0]
+        temps = [0.2, 0.2]
         total_votes = len(temps)
         self.progress_stage.emit(f"5/5 change 순서 확인 (0/{total_votes})")
         self.progress.emit(0, total_votes)
