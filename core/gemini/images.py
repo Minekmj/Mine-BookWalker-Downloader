@@ -276,3 +276,69 @@ def _make_labeled_png_bytes(img: Image.Image, seq_idx: int, page_no: int, total_
     buf = io.BytesIO()
     canvas.save(buf, format="PNG")
     return buf.getvalue()
+
+
+def estimate_line_metadata(img: Image.Image, vertical_text: bool = True) -> dict:
+    spans = detect_visual_line_spans(img, vertical_text=vertical_text)
+    if not spans:
+        return {"target_lines": 0, "line_est_chars": {}}
+    arr = np.asarray(img.convert("L"))
+    h, w = arr.shape
+    thick_list = sorted(max(4, s1 - s0 + 1) for s0, s1 in spans)
+    med_em = float(thick_list[len(thick_list) // 2])
+    if len(thick_list) >= 4:
+        med_em = float(thick_list[max(0, int(len(thick_list) * 0.45))])
+    em = max(12.0, med_em)
+    gap_tol = max(2, int(round(em * 0.18)))
+
+    line_est = {}
+    for idx, (s0, s1) in enumerate(spans, start=1):
+        if vertical_text:
+            y0, y1 = max(0, int(h * 0.01)), min(h, max(1, int(h * 0.99)))
+            band = arr[y0:y1, s0:s1 + 1]
+            cw = band.shape[1]
+            if cw > em * 1.35:
+                trim = max(1, int((cw - em) * 0.5))
+                band = band[:, trim:max(trim + 1, cw - trim)]
+            active = (band < 220).sum(axis=1) >= 2
+        else:
+            x0, x1 = max(0, int(w * 0.01)), min(w, max(1, int(w * 0.99)))
+            band = arr[s0:s1 + 1, x0:x1]
+            ch = band.shape[0]
+            if ch > em * 1.35:
+                trim = max(1, int((ch - em) * 0.5))
+                band = band[trim:max(trim + 1, ch - trim), :]
+            active = (band < 220).sum(axis=0) >= 2
+
+        runs = []
+        rs = None
+        for pos, flag in enumerate(active):
+            if flag:
+                if rs is None:
+                    rs = pos
+            else:
+                if rs is not None:
+                    runs.append((rs, pos - 1))
+                    rs = None
+        if rs is not None:
+            runs.append((rs, len(active) - 1))
+
+        if not runs:
+            line_est[str(idx)] = 1
+            continue
+
+        merged = [runs[0]]
+        for a, b in runs[1:]:
+            pa, pb = merged[-1]
+            if a - pb - 1 <= gap_tol:
+                merged[-1] = (pa, b)
+            else:
+                merged.append((a, b))
+
+        est = 0
+        for a, b in merged:
+            r_len = b - a + 1
+            est += max(1, int(round(r_len / (em * 1.08))))
+        line_est[str(idx)] = max(1, est)
+
+    return {"target_lines": len(spans), "line_est_chars": line_est}

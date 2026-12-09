@@ -1,5 +1,6 @@
 import hashlib
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
@@ -74,6 +75,15 @@ def _scene_text(text: str, scene_break_style: str) -> str:
     return "__hr__"
 
 
+_KANJI_NUM_MAP = str.maketrans("〇一二三四五六七八九", "0123456789")
+
+
+def _toc_norm_key(text: str) -> str:
+    norm = unicodedata.normalize("NFKC", _clean_ruby(text or ""))
+    norm = re.sub(r"第([〇一二三四五六七八九十百]+)([章話部節編回])", lambda m: "第" + m.group(1).translate(_KANJI_NUM_MAP).replace("十", "") + m.group(2), norm)
+    return _plain_key(norm)
+
+
 def _collect_printed_toc_titles(entries: List[Dict]) -> List[Tuple[str, str, str]]:
     toc_titles: List[Tuple[str, str, str]] = []
     seen = set()
@@ -83,9 +93,9 @@ def _collect_printed_toc_titles(entries: List[Dict]) -> List[Tuple[str, str, str
                 clean_title = _toc_text([TextSpan(str(raw_t))])
                 if not clean_title:
                     continue
-                full_key = _plain_key(clean_title)
+                full_key = _toc_norm_key(clean_title)
                 stripped = PREFIX_STRIP_RE.sub("", clean_title).strip()
-                suffix_key = _plain_key(stripped) if len(_plain_key(stripped)) >= 2 else ""
+                suffix_key = _toc_norm_key(stripped) if len(_toc_norm_key(stripped)) >= 2 else ""
                 if full_key and full_key not in seen:
                     seen.add(full_key)
                     toc_titles.append((clean_title, full_key, suffix_key))
@@ -102,9 +112,9 @@ def _collect_printed_toc_titles(entries: List[Dict]) -> List[Tuple[str, str, str
             clean_title = _toc_text(_copy_spans(paragraph))
             if not clean_title:
                 continue
-            full_key = _plain_key(clean_title)
+            full_key = _toc_norm_key(clean_title)
             stripped = PREFIX_STRIP_RE.sub("", clean_title).strip()
-            suffix_key = _plain_key(stripped) if len(_plain_key(stripped)) >= 2 else ""
+            suffix_key = _toc_norm_key(stripped) if len(_toc_norm_key(stripped)) >= 2 else ""
             if full_key and full_key not in seen:
                 seen.add(full_key)
                 toc_titles.append((clean_title, full_key, suffix_key))
@@ -116,11 +126,11 @@ def _match_printed_toc(text: str, para: OCRParagraph, para_idx: int, toc_titles:
         return None
     if len(text) > 70 or text.startswith(("「", "『", "【", "（", "(")) or text.endswith(("、", "」", "』")):
         return None
-    para_key = _plain_key(text)
+    para_key = _toc_norm_key(text)
     if len(para_key) < 2:
         return None
     stripped_para = PREFIX_STRIP_RE.sub("", text).strip()
-    para_suffix = _plain_key(stripped_para)
+    para_suffix = _toc_norm_key(stripped_para)
     looks_like_title = (
         para_idx <= 4
         or para.is_heading
@@ -178,6 +188,8 @@ def organize_entries_to_chapters(entries: List[Dict], scene_break_style: str = "
         for e in deduped if e.get("type") == "text"
         for p in (e.get("paragraphs", []) or [])
     )
+    printed_toc_titles = _collect_printed_toc_titles(deduped)
+    end_matter_keys = {"あとがき", "後書き", "解説", "奥付", "後記", "후기"}
     chapters: List[EpubChapter] = []
     current = EpubChapter("")
     current_is_toc = False
@@ -214,7 +226,7 @@ def organize_entries_to_chapters(entries: List[Dict], scene_break_style: str = "
             if not paragraphs:
                 continue
 
-            for paragraph in paragraphs:
+            for para_idx, paragraph in enumerate(paragraphs):
                 text = _clean_ruby(paragraph.plain_text).strip()
                 if not text:
                     continue
@@ -242,11 +254,15 @@ def organize_entries_to_chapters(entries: List[Dict], scene_break_style: str = "
                 if paragraph.is_toc_candidate or paragraph.block_type == "chapter_heading":
                     if current.title and len(current.items) == 1 and current.items[0].get("type") == "heading":
                         combined_title = f"{current.title} {text}".strip()
-                        current.title = combined_title
-                        current.items[0]["text"] = combined_title
+                        comb_match = _match_printed_toc(combined_title, paragraph, para_idx, printed_toc_titles)
+                        final_comb = comb_match or combined_title
+                        current.title = final_comb
+                        current.items[0]["text"] = final_comb
                     else:
+                        toc_matched = _match_printed_toc(text, paragraph, para_idx, printed_toc_titles)
                         flush()
-                        current = EpubChapter(text, [{"type": "heading", "text": text, "level": 1, "page_no": page_no}])
+                        chap_title = toc_matched or text
+                        current = EpubChapter(chap_title, [{"type": "heading", "text": chap_title, "level": 1, "page_no": page_no}])
                 elif paragraph.is_scene_break:
                     current.items.append({"type": "scene_break", "text": _scene_text(text, scene_break_style), "page_no": page_no})
                 elif paragraph.is_bic_candidate or paragraph.block_type in {"divider", "section_heading", "subheading"}:
@@ -257,7 +273,6 @@ def organize_entries_to_chapters(entries: List[Dict], scene_break_style: str = "
         flush()
         return chapters
 
-    printed_toc_titles = _collect_printed_toc_titles(deduped)
     last_chapter_page = -10
     recent_chapter_pages: Dict[str, int] = {}
     for entry in deduped:

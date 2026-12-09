@@ -9,7 +9,7 @@ from core.ocr import OCRParagraph, TextSpan
 
 RUBY_BLOCK_RE = re.compile(r"<ruby\b[^>]*>(.*?)</ruby>", re.I | re.S)
 RT_RP_RE = re.compile(r"<(?:rt|rp)\b[^>]*>.*?</(?:rt|rp)>", re.I | re.S)
-STRAY_RUBY_RE = re.compile(r"</?(?:ruby|rt|rp|ft)\b[^>]*>", re.I)
+STRAY_RUBY_RE = re.compile(r"</?(?:ruby|rt|rp|ft|bic|title|toc_title|toc_entry)\b[^>]*>", re.I)
 
 
 def _clean_ruby(text: str) -> str:

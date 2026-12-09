@@ -1,7 +1,8 @@
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from typing import Callable, Dict, List, Optional, Tuple
 
-from core.gemini.images import _make_labeled_png_bytes, detect_visual_line_spans
+import json
+from core.gemini.images import _make_labeled_png_bytes
 from core.gemini.markup import (
     _is_empty_response_error,
     _is_json_parse_error,
@@ -84,20 +85,20 @@ class GeminiTranscriber(ReviewMixin):
 
         model_to_use = (model_override or self.model_name).strip()
         contents = []
+        pre_toc = getattr(self, "_pre_printed_toc", None)
+        if pre_toc:
+            contents.append("PRINTED_TOC: " + json.dumps(pre_toc, ensure_ascii=False))
         mapping_desc = []
         ink_ratios: Dict[int, float] = {}
         num_loader = getattr(self, "_numbered_loader", None)
-        is_vert = (self.orientation == "vertical")
         for seq_idx, (page_no, img_or_fn) in enumerate(batch, start=1):
             img = img_or_fn() if callable(img_or_fn) else img_or_fn
             ink_r = compute_page_ink_ratio(img)
             ink_ratios[page_no] = ink_r
-            v_lines = len(detect_visual_line_spans(img, vertical_text=is_vert))
-            est_c = max(0, int(round(ink_r * 4200)))
             num_img = num_loader(page_no) if callable(num_loader) else None
             use_img = num_img if num_img is not None else img
             contents.append(
-                f"### IMAGE {seq_idx} (page_no={page_no}, target_lines={v_lines}, est_chars_ref=~{est_c} [참고용·루비 포함 가능]) ###"
+                f"### IMAGE {seq_idx} (page_no={page_no}) ###"
             )
             contents.append(
                 types.Part.from_bytes(
@@ -299,8 +300,8 @@ class GeminiTranscriber(ReviewMixin):
                             return combined_res, {}
                         err_msg = fail1.get(p_no) or fail2.get(p_no) or err_str
                         return {}, {p_no: err_msg}
-                if _is_rate_limit_error(exc):
-                    self._sleep_cancelable(0.5, cancelled_fn=cancelled_fn)
+                if _is_rate_limit_error(exc) or "503" in err_str or "UNAVAILABLE" in err_str.upper():
+                    self._sleep_cancelable(1.0, cancelled_fn=cancelled_fn)
 
         for p, _ in pending:
             if p not in results and p not in failures:

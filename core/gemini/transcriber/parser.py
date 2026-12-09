@@ -37,7 +37,7 @@ def parse_page_paragraphs(raw_paras: List[dict], ends_open: bool, p_no: int, lan
         block_type = str(para.get("block_type", "paragraph") or "paragraph").lower()
         clean_plain_txt = strip_structure_tags(txt)
         is_sb = is_scene_break_text(clean_plain_txt)
-        if block_type in {"divider", "scene_break"} and not is_sb:
+        if block_type == "scene_break" and not is_sb:
             block_type = "paragraph"
         try:
             heading_level = max(0, min(3, int(para.get("heading_level", 0) or 0)))

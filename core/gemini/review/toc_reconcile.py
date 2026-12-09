@@ -6,7 +6,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from PIL import Image
 
-from core.gemini.markup import _is_empty_response_error, _is_json_parse_error
+from core.gemini.markup import _is_empty_response_error, _is_json_parse_error, strip_structure_tags
 from core.gemini.review.base import _HANGUL_RE, is_retryable_review_error
 
 
@@ -152,7 +152,7 @@ class TocReconcileMixin:
                         heading_level = max(1, min(2, int(item.get("heading_level", 1) or 1)))
                     except (TypeError, ValueError):
                         continue
-                    title = str(item.get("chapter_title", "")).strip()
+                    title = strip_structure_tags(str(item.get("chapter_title", ""))).strip()
                     if not has_hangul_source and _HANGUL_RE.search(title):
                         continue
                     if page_no > 0 and para_index >= 0 and title and (page_no, para_index) not in seen_promo:
@@ -244,7 +244,7 @@ class TocReconcileMixin:
             "規則：\n"
             "1. 1, 2, 3 や 一, 二, 三 のような連番や、画像上で明らかに異なる種類の記号まで無理に同じグループに混ぜないでください。\n"
             "2. すでにグループ内の全IDが完全に同じ表記で統一されているグループや、単独で統一不要なIDはselect配列に含めないでください。\n"
-            "3. selectには原本の記号のみを入れ、reasonは簡潔な韓国語（한국어）で記述してください。\n"
+            "3. selectには原本の記号のみを入れ（<bic>等のタグは絶対に入れないこと）、各IDは記号種別ごとの代表（同じ表記のグループ代表1件）なので、どの代表IDを同じ記号に統一するかまとめて選択してください。reasonは簡潔な韓国語（한국어）で記述してください。\n"
             + "DATA:\n"
         )
 

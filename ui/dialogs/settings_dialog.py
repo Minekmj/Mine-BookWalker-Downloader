@@ -81,7 +81,7 @@ class AdvancedSettingsDialog(QDialog):
         btn_epub.clicked.connect(lambda: self._open_folder_path(DIR_EPUB))
         btn_backup = QPushButton("백업 폴더 열기")
         btn_backup.clicked.connect(lambda: self._open_folder_path(DIR_BACK_OCR))
-        btn_download = QPushButton("다운로더 폴더 열기")
+        btn_download = QPushButton("작품 폴더 열기")
         btn_download.clicked.connect(lambda: self._open_folder_path(OUT_IMG))
         folder_layout.addWidget(btn_epub)
         folder_layout.addWidget(btn_backup)

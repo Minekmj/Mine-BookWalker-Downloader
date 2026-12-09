@@ -7,6 +7,7 @@ from core.export.epub.headings import is_printed_toc_page, is_toc_title_text
 from core.export.epub.styles import EpubDesignConfig
 from core.export.epub.text_utils import _plain_key
 from core.export.exporters import export_light_novel, save_ocr_backup
+from core.gemini.markup import strip_structure_tags
 from core.ocr import OCRParagraph, TextSpan, merge_consecutive_title_entries
 from core.vision.image_utils import get_image_size, load_entry_image
 
@@ -31,6 +32,7 @@ class StructureCheckWorkerMixin:
             self.log.emit("Gemini 최종 검수가 설정에서 비활성화되어 있습니다.")
             return
         toc_enabled = bool(self.opts.gemini_review_illust_toc and (self.opts.gemini_review_toc or self.opts.gemini_review_headings))
+        reconcile_enabled = bool(self.opts.gemini_review_toc or self.opts.gemini_review_headings)
         if toc_enabled:
             ordered, chapters = self._detect_toc_in_illustrations(transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design)
             entries[:] = ordered
@@ -38,6 +40,12 @@ class StructureCheckWorkerMixin:
                 return
             ordered, chapters = self._fix_misclassified_toc_pages(ordered, chapters, epub_path, backup_dir, design)
             entries[:] = ordered
+        if reconcile_enabled and not self._cancelled:
+            ordered, chapters = self._reconcile_toc_headings(transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design)
+            ordered, chapters = self._cleanup_duplicate_or_inverted_chapters(ordered, chapters, epub_path, backup_dir, design)
+            entries[:] = ordered
+            if self._cancelled:
+                return
         printed_toc = [t[0] for t in _collect_printed_toc_titles(ordered)]
         content_checks = [key for key in checks if key != "illustrations"]
         if content_checks:
@@ -191,6 +199,7 @@ class StructureCheckWorkerMixin:
                 epub_structure,
                 contact_sheet=contact_sheet,
                 toc_images=toc_images,
+                printed_toc=[t[0] for t in _collect_printed_toc_titles(ordered)],
                 cancelled_fn=lambda: self._cancelled,
                 log_cb=self._log_and_track,
             )
@@ -255,7 +264,7 @@ class StructureCheckWorkerMixin:
                 continue
             p_no = int(pm.get("page_no", 0) or 0)
             target_t = _plain_key(str(pm.get("target_text", "") or ""))
-            ch_t = str(pm.get("chapter_title", "") or "").strip()
+            ch_t = strip_structure_tags(str(pm.get("chapter_title", "") or "")).strip()
             ent = by_page_audit.get(p_no)
             if not ent or not ch_t:
                 continue
@@ -306,7 +315,7 @@ class StructureCheckWorkerMixin:
                 continue
             p_no = int(rn.get("page_no", 0) or 0)
             old_t = _plain_key(str(rn.get("old_title", "")))
-            new_t = str(rn.get("new_title", "")).strip()
+            new_t = strip_structure_tags(str(rn.get("new_title", ""))).strip()
             ent = by_page_audit.get(p_no)
             if not ent or not new_t:
                 continue
@@ -358,7 +367,7 @@ class StructureCheckWorkerMixin:
             p_no = int(ep.get("page_no", 0) or 0)
             p_idx = int(ep.get("para_index", -1))
             act = str(ep.get("action", "") or "").strip().lower()
-            new_txt = str(ep.get("text", "") or "").strip()
+            new_txt = strip_structure_tags(str(ep.get("text", "") or "")).strip()
             bt = str(ep.get("block_type", "paragraph") or "paragraph").strip().lower()
             ent = by_page_audit.get(p_no)
             if not ent or ent.get("type") != "text":

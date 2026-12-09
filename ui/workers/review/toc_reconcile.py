@@ -4,6 +4,7 @@ from core.export.epub.chapters import _collect_printed_toc_titles, _ordered_para
 from core.export.epub.headings import is_printed_toc_page, is_toc_title_text
 from core.export.epub.text_utils import _clean_ruby, _plain_key
 from core.export.exporters import export_light_novel, save_ocr_backup
+from core.gemini.markup import strip_structure_tags
 from core.ocr import TextSpan
 
 
@@ -101,8 +102,8 @@ class TocReconcileWorkerMixin:
             t = _clean_ruby(p.plain_text).strip()
             if not t:
                 continue
-            if p.is_toc_candidate or p.is_bic_candidate:
-                tag_type = "title" if p.is_toc_candidate else "bic"
+            if p.is_toc_candidate or p.is_bic_candidate or p.is_heading:
+                tag_type = "title" if (p.is_toc_candidate or (p.is_heading and not p.is_bic_candidate)) else "bic"
                 if tag_type == "title":
                     title_count += 1
                 else:
@@ -161,7 +162,7 @@ class TocReconcileWorkerMixin:
             for item in promotions:
                 page_no = item["page_no"]
                 para_index = item["para_index"]
-                title = item["chapter_title"]
+                title = strip_structure_tags(str(item["chapter_title"])).strip()
                 level = max(1, min(2, int(item.get("heading_level", 1) or 1)))
                 entry = by_page.get(page_no)
                 if not entry:
@@ -336,6 +337,13 @@ class TocReconcileWorkerMixin:
 
 
     def _unify_dividers_and_scene_breaks(self, transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design):
+        import re as _re
+        _NON_SYMBOL_RE = _re.compile(r"[0-9０-９A-Za-zＡ-Ｚａ-ｚ\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7A3]")
+
+        def _is_symbol_only(txt: str) -> bool:
+            compact = "".join((txt or "").split())
+            return bool(compact) and not _NON_SYMBOL_RE.search(compact)
+
         flat_all = []
         for entry in ordered:
             if entry.get("type") != "text":
@@ -360,41 +368,65 @@ class TocReconcileWorkerMixin:
                 out.reverse()
             return " / ".join(out)
 
-        items = []
-        id_map = {}
-        seq = 1
+        symbol_groups = {}
+        skipped_text_cnt = 0
         for flat_i, (entry, p_no, idx_p, pr, t) in enumerate(flat_all):
             if pr.is_scene_break or pr.is_bic_candidate or pr.block_type in {"divider", "scene_break"}:
-                item_id = f"id{seq}"
-                seq += 1
+                if not _is_symbol_only(t):
+                    skipped_text_cnt += 1
+                    continue
+                sym_key = "".join(t.split())
                 kind = "scene_break" if pr.is_scene_break else "bic"
-                items.append({
-                    "id": item_id,
+                symbol_groups.setdefault(sym_key, []).append({
+                    "entry": entry,
+                    "pr": pr,
                     "page_no": p_no,
                     "kind": kind,
                     "text": t,
                     "prev_context": _get_2_ctx(flat_i, -1),
                     "next_context": _get_2_ctx(flat_i, 1),
                 })
-                id_map[item_id] = (entry, pr)
-        if not items:
+
+        if not symbol_groups:
+            if skipped_text_cnt > 0:
+                self.log.emit(f"기호 구분자 통일 건너뜀: 글자/숫자형 구분자 {skipped_text_cnt}건은 원문 그대로 유지")
             return ordered, chapters
-        self.progress_stage.emit("5/5 구분자·전환기호 판별 및 규격 통일 (0/3)")
-        self.progress.emit(0, 3)
-        by_page_items = {}
-        for it in items:
-            by_page_items.setdefault(it["page_no"], []).append(f"{it['id']}={it['text']}")
-        unique_pages = list(by_page_items.keys())
-        if len(unique_pages) > 30:
-            step = len(unique_pages) / 30.0
-            unique_pages = [unique_pages[int(i * step)] for i in range(30)]
+
+        rep_items = []
+        group_by_rep_id = {}
         sample_images = []
-        if original_loader is not None:
-            for p_pick in unique_pages:
-                img = original_loader(p_pick)
-                if img is not None:
-                    sample_images.append((p_pick, ", ".join(by_page_items[p_pick]), img))
-        self.log.emit(f"구분자·전환기호 판별 및 규격 통일 시작 (3회 다수결): 후보 {len(items)}건 (이미지 {len(sample_images)}장)")
+        for seq, (sym_key, grp) in enumerate(symbol_groups.items(), start=1):
+            rep = grp[0]
+            rep_img = None
+            if original_loader is not None:
+                for cand in grp:
+                    loaded = original_loader(cand["page_no"])
+                    if loaded is not None:
+                        rep = cand
+                        rep_img = loaded
+                        break
+            rep_id = f"id{seq}"
+            rep_items.append({
+                "id": rep_id,
+                "page_no": rep["page_no"],
+                "kind": rep["kind"],
+                "text": rep["text"],
+                "count": len(grp),
+                "prev_context": rep["prev_context"],
+                "next_context": rep["next_context"],
+            })
+            group_by_rep_id[rep_id] = grp
+            if rep_img is not None and len(sample_images) < 30:
+                sample_images.append((rep["page_no"], f"{rep_id}={rep['text']} (총 {len(grp)}회)", rep_img))
+
+        total_sym_count = sum(len(g) for g in symbol_groups.values())
+        self.progress_stage.emit("5/5 기호 구분자·전환기호 규격 통일 (0/3)")
+        self.progress.emit(0, 3)
+        self.log.emit(
+            f"기호 구분자·전환기호 규격 통일 시작 (3회 다수결): 기호 {len(rep_items)}종 (총 {total_sym_count}건, 대표 이미지 {len(sample_images)}장"
+            + (f", 글자형 {skipped_text_cnt}건 제외" if skipped_text_cnt else "")
+            + ")"
+        )
         from collections import Counter
         from concurrent.futures import ThreadPoolExecutor, as_completed
         import random
@@ -406,12 +438,12 @@ class TocReconcileWorkerMixin:
                 futs = {
                     ex.submit(
                         transcriber.unify_dividers_and_scene_breaks,
-                        items,
+                        rep_items,
                         sample_images=sample_images,
                         cancelled_fn=lambda: self._cancelled,
                         log_cb=self._log_and_track,
                         temperature=t_val,
-                        label=f"구분자·전환기호 규격 통일 {r_idx + 1}/3",
+                        label=f"기호 구분자·전환기호 규격 통일 {r_idx + 1}/3",
                     ): r_idx
                     for r_idx, t_val in enumerate(temps)
                 }
@@ -423,11 +455,11 @@ class TocReconcileWorkerMixin:
                     if isinstance(r_res, dict):
                         run_results.append(r_res)
                     done_v += 1
-                    self.progress_stage.emit(f"5/5 구분자·전환기호 판별 및 규격 통일 ({done_v}/3)")
+                    self.progress_stage.emit(f"5/5 기호 구분자·전환기호 규격 통일 ({done_v}/3)")
                     self.progress.emit(done_v, 3)
                     self._emit_token_usage(transcriber)
         except Exception as exc:
-            self.log.emit(f"[구분자·전환기호 규격 통일 실패] {exc}")
+            self.log.emit(f"[기호 구분자·전환기호 규격 통일 실패] {exc}")
             self.progress.emit(3, 3)
             return ordered, chapters
 
@@ -435,7 +467,7 @@ class TocReconcileWorkerMixin:
             self.progress.emit(3, 3)
             return ordered, chapters
 
-        votes_by_id = {it["id"]: [] for it in items}
+        votes_by_id = {it["id"]: [] for it in rep_items}
         reason_by_vote = {}
         for r_res in run_results:
             seen_in_run = {}
@@ -451,7 +483,7 @@ class TocReconcileWorkerMixin:
             for pick in r_res.get("select", []) or []:
                 if not isinstance(pick, dict):
                     continue
-                chosen = str(pick.get("select", "") or "").strip()
+                chosen = strip_structure_tags(str(pick.get("select", "") or "")).strip()
                 targets = [str(tid).strip().lstrip("<").rstrip(">") for tid in (pick.get("target", []) or []) if str(tid).strip()]
                 reason = str(pick.get("reason", "") or "").strip()
                 if not chosen:
@@ -469,9 +501,8 @@ class TocReconcileWorkerMixin:
 
         applied = 0
         touched_pages = set()
-        demoted_ids = set()
         unified_groups = {}
-        for it in items:
+        for it in rep_items:
             tid = it["id"]
             v_list = votes_by_id.get(tid, [])
             if not v_list:
@@ -482,43 +513,49 @@ class TocReconcileWorkerMixin:
             winner = random.choice(top_choices) if len(top_choices) > 1 else top_choices[0]
             vote_note = f"{max_cnt}/{len(v_list)}표" + (" · 동률 랜덤 선택" if len(top_choices) > 1 else "")
             action_kind, val = winner
-            ent, pr = id_map[tid]
+            grp = group_by_rep_id.get(tid, [])
             if action_kind == "demote":
-                old_t = pr.plain_text.strip()
-                pr.is_heading = False
-                pr.heading_level = 0
-                pr.block_type = "paragraph"
-                pr.is_toc_candidate = False
-                pr.is_bic_candidate = False
-                pr.is_scene_break = False
-                demoted_ids.add(tid)
-                applied += 1
-                p_no_dm = int(ent.get("page_no", 0))
-                touched_pages.add(p_no_dm)
-                rsn = reason_by_vote.get((tid, winner), "")
-                self.log.emit(f"[구분자→일반 문단 복원] p{p_no_dm}: '{old_t}' ({vote_note}" + (f", {rsn}" if rsn else "") + ")")
-            elif action_kind == "select" and val:
-                if pr.plain_text.strip() != val:
-                    pr.spans = [TextSpan(val, pr.is_all_bold)]
+                for member in grp:
+                    ent, pr = member["entry"], member["pr"]
+                    old_t = pr.plain_text.strip()
+                    pr.is_heading = False
+                    pr.heading_level = 0
+                    pr.block_type = "paragraph"
+                    pr.is_toc_candidate = False
+                    pr.is_bic_candidate = False
+                    pr.is_scene_break = False
                     applied += 1
-                    touched_pages.add(int(ent.get("page_no", 0)))
+                    p_no_dm = int(ent.get("page_no", 0))
+                    touched_pages.add(p_no_dm)
                     rsn = reason_by_vote.get((tid, winner), "")
-                    unified_groups.setdefault(val, [0, vote_note, rsn])[0] += 1
+                    self.log.emit(f"[기호 구분자→일반 문단 복원] p{p_no_dm}: '{old_t}' ({vote_note}" + (f", {rsn}" if rsn else "") + ")")
+            elif action_kind == "select" and val:
+                clean_val = strip_structure_tags(val).strip()
+                if not clean_val:
+                    continue
+                for member in grp:
+                    ent, pr = member["entry"], member["pr"]
+                    if pr.plain_text.strip() != clean_val:
+                        pr.spans = [TextSpan(clean_val, pr.is_all_bold)]
+                        applied += 1
+                        touched_pages.add(int(ent.get("page_no", 0)))
+                        rsn = reason_by_vote.get((tid, winner), "")
+                        unified_groups.setdefault(clean_val, [0, vote_note, rsn])[0] += 1
 
         for chosen, (grp_cnt, vote_note, rsn) in unified_groups.items():
             if grp_cnt > 0:
-                self.log.emit(f"[구분자·전환기호 통일] {grp_cnt}건 → '{chosen}' ({vote_note}" + (f", {rsn}" if rsn else "") + ")")
+                self.log.emit(f"[기호 구분자·전환기호 통일] {grp_cnt}건 → '{chosen}' ({vote_note}" + (f", {rsn}" if rsn else "") + ")")
 
         if applied > 0:
             for p_no in sorted(touched_pages):
                 ent = next((e for e in ordered if int(e.get("page_no", 0)) == p_no), None)
                 if ent:
-                    self.page_status.emit(p_no, "성공", "구분자/전환기호 규격 통일", self._paragraphs_to_editable_text(ent.get("paragraphs", [])))
+                    self.page_status.emit(p_no, "성공", "기호 구분자/전환기호 규격 통일", self._paragraphs_to_editable_text(ent.get("paragraphs", [])))
             ordered = deduplicate_entries(sorted(ordered, key=lambda entry: int(entry.get("page_no", 0))))
             save_ocr_backup(backup_dir, ordered)
             _, chapters = export_light_novel(DIR_OUT, epub_path.stem, ordered, epub_path, self.opts.save_txt_folder, True, design)
             self.chapters_updated.emit([c.title for c in chapters if c.title])
         else:
-            self.log.emit("구분자·전환기호 판별 및 규격 통일 완료: 변경 사항 없음")
+            self.log.emit("기호 구분자·전환기호 판별 및 규격 통일 완료: 변경 사항 없음")
         self.progress.emit(3, 3)
         return ordered, chapters

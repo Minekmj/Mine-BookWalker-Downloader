@@ -92,7 +92,7 @@ def apply_review_commands(old_text: str, commands: list, prev_page_text: str = "
     last_down_insert_offset = {}
     prev_c = "".join((prev_page_text or "").split())
     next_c = "".join((next_page_text or "").split())
-    _ORDER_PRIORITY = {"replace": 0, "make_i": 0, "destory_i": 0, "destroy_i": 0, "change": 1, "plus": 2, "minus": 3}
+    _ORDER_PRIORITY = {"replace": 0, "plus": 1, "minus": 2}
     ordered_cmds = [
         c for _, c in sorted(
             enumerate(commands or []),
@@ -108,7 +108,7 @@ def apply_review_commands(old_text: str, commands: list, prev_page_text: str = "
             errors.append(f"#{idx}: 명령 객체가 dict가 아님")
             continue
         func = str(cmd.get("func") or cmd.get("op") or "").strip().lower()
-        if func not in ("replace", "plus", "minus", "change", "make_i", "destory_i", "destroy_i"):
+        if func not in ("replace", "plus", "minus"):
             errors.append(f"#{idx}: 지원하지 않는 func('{func}') (줄 병합은 로컬에서 자동 처리되므로 사용하지 마세요)")
             continue
         if allowed_funcs is not None and func not in allowed_funcs:
@@ -242,67 +242,6 @@ def apply_review_commands(old_text: str, commands: list, prev_page_text: str = "
             line_items.pop(ia)
             cur = "\n".join(it["text"] for it in line_items)
             applied_desc.append(("minus", a_id, del_text))
-        elif func == "make_i":
-            a_id = _norm_line_id(a_str)
-            if not re.fullmatch(r"id\d+", a_id or "", re.IGNORECASE):
-                errors.append(f"#{idx} make_i: 대상 줄 ID(예: id5)를 지정해야 함 (입력='{a_str[:24]}')")
-                continue
-            ia = next((i for i, it in enumerate(line_items) if it["id"] == a_id), -1)
-            if ia < 0:
-                errors.append(f"#{idx} make_i: 줄 ID('{a_id}')를 찾지 못함")
-                continue
-            orig_t = line_items[ia]["text"]
-            s_t = orig_t.strip()
-            if not s_t:
-                continue
-            new_t = s_t
-            if not (s_t.startswith(("「", "『")) and s_t.endswith(("」", "』"))):
-                if s_t.startswith("「") and not s_t.endswith("」"):
-                    new_t = s_t + "」"
-                elif s_t.startswith("『") and not s_t.endswith("』"):
-                    new_t = s_t + "』"
-                elif s_t.endswith("」") and not s_t.startswith("「"):
-                    new_t = "「" + s_t
-                elif s_t.endswith("』") and not s_t.startswith("『"):
-                    new_t = "『" + s_t
-                else:
-                    new_t = f"「{s_t}」"
-            if new_t != orig_t:
-                line_items[ia]["text"] = new_t
-                cur = "\n".join(it["text"] for it in line_items)
-                applied_desc.append(("make_i", a_id, orig_t, new_t))
-        elif func in ("destory_i", "destroy_i"):
-            a_id = _norm_line_id(a_str)
-            if not re.fullmatch(r"id\d+", a_id or "", re.IGNORECASE):
-                errors.append(f"#{idx} destory_i: 대상 줄 ID(예: id5)를 지정해야 함 (입력='{a_str[:24]}')")
-                continue
-            ia = next((i for i, it in enumerate(line_items) if it["id"] == a_id), -1)
-            if ia < 0:
-                errors.append(f"#{idx} destory_i: 줄 ID('{a_id}')를 찾지 못함")
-                continue
-            orig_t = line_items[ia]["text"]
-            s_t = orig_t.strip()
-            new_t = s_t.lstrip("「『").rstrip("」』")
-            if new_t != orig_t:
-                line_items[ia]["text"] = new_t
-                cur = "\n".join(it["text"] for it in line_items)
-                applied_desc.append(("destory_i", a_id, orig_t, new_t))
-        elif func == "change":
-            a_id = _norm_line_id(a_str)
-            b_id = _norm_line_id(b_str)
-            if not a_id or not b_id:
-                errors.append(f"#{idx} change: A와 B의 줄 ID가 필요함")
-                continue
-            if a_id == b_id:
-                continue
-            ia = next((i for i, it in enumerate(line_items) if it["id"] == a_id), -1)
-            ib = next((i for i, it in enumerate(line_items) if it["id"] == b_id), -1)
-            if ia < 0 or ib < 0:
-                errors.append(f"#{idx} change: 줄 ID('{a_id}', '{b_id}')를 찾지 못함")
-                continue
-            line_items[ia], line_items[ib] = line_items[ib], line_items[ia]
-            cur = "\n".join(it["text"] for it in line_items)
-            applied_desc.append(("change", a_id, b_id))
         elif func == "sum":
             a_id = _norm_line_id(a_str)
             b_id = _norm_line_id(b_str)
@@ -359,15 +298,6 @@ def format_commands_ko(actions: list) -> str:
             _, a_id, a_s = act
             a_p = a_s[:24] + ("…" if len(a_s) > 24 else "")
             clauses.append(f"{_format_line_label(a_id)}('{a_p}')을 삭제" + ("했습니다." if is_last else "하고"))
-        elif kind == "make_i":
-            _, a_id, _, _ = act
-            clauses.append(f"{_format_line_label(a_id)}에 말기호(「」)를 추가" + ("했습니다." if is_last else "하고"))
-        elif kind == "destory_i":
-            _, a_id, _, _ = act
-            clauses.append(f"{_format_line_label(a_id)}의 양끝 말기호를 제거" + ("했습니다." if is_last else "하고"))
-        elif kind == "change":
-            _, a_id, b_id = act
-            clauses.append(f"{_format_line_label(a_id)}과 {_format_line_label(b_id)}의 순서를 변경" + ("했습니다." if is_last else "하고"))
         elif kind == "sum":
             _, a_id, b_id = act
             clauses.append(f"{_format_line_label(a_id)}과 {_format_line_label(b_id)}을 하나로 병합" + ("했습니다." if is_last else "하고"))
@@ -436,7 +366,6 @@ class ContentCheckWorkerMixin:
         bulk_large_policy = None
         max_passes = max(1, min(3, int(self.opts.gemini_review_passes)))
         plus_inserted_by_page = {}
-        change_swaps_by_page = {}
         prev_commands_by_page = {}
 
         for pass_no in range(1, max_passes + 1):
@@ -496,7 +425,7 @@ class ContentCheckWorkerMixin:
                     next_ent = by_page.get(p_no + 1)
                     prev_txt = self._paragraphs_to_editable_text(prev_ent.get("paragraphs", [])) if prev_ent and prev_ent.get("type") == "text" else ""
                     next_txt = self._paragraphs_to_editable_text(next_ent.get("paragraphs", [])) if next_ent and next_ent.get("type") == "text" else ""
-                    test_text, test_acts, cmd_errors = apply_review_commands(old_text, cmds, prev_txt, next_txt)
+                    _, test_acts, cmd_errors = apply_review_commands(old_text, cmds, prev_txt, next_txt)
                     if cmd_errors:
                         err_msg = "; ".join(cmd_errors)
                         failed_review_pages[p_no] = err_msg
@@ -804,12 +733,7 @@ class ContentCheckWorkerMixin:
                         plus_inserted_by_page.setdefault(page_no, []).append({
                             "inserted": act[2], "anchor": old_line_map.get(act[1], ""), "current": "back"
                         })
-                    elif act[0] == "change":
-                        change_swaps_by_page.setdefault(page_no, []).append({
-                            "id_a": act[1], "id_b": act[2],
-                            "text_a": old_line_map.get(act[1], ""),
-                            "text_b": old_line_map.get(act[2], ""),
-                        })
+
                 changed += 1
                 reason = format_commands_ko(cmd_descs)
                 prev_commands_by_page.setdefault(page_no, []).append(f"{pass_no}회차: {reason}" if reason else f"{pass_no}회차 수정")
@@ -836,13 +760,7 @@ class ContentCheckWorkerMixin:
                 plus_inserted_by_page.clear()
                 if cancelled_pv:
                     return ordered, chapters, True
-            if change_swaps_by_page and not self._cancelled:
-                ordered, chapters, cancelled_cv = self._verify_change_orders_after_review(
-                    transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design, change_swaps_by_page
-                )
-                change_swaps_by_page.clear()
-                if cancelled_cv:
-                    return ordered, chapters, True
+
 
             if self._cancelled:
                 return ordered, chapters, True
@@ -934,34 +852,106 @@ class ContentCheckWorkerMixin:
             self.log.emit(f"[plus 위치 재확인 실패 · 넘어감] {exc}")
             return ordered, chapters, False
 
-        choices_by_id = {}
-        for cid, meta in meta_by_id.items():
-            line_cnt = meta["line_count"]
-            cur_gap = meta["cur_gap"]
-            gap_votes = []
-            for r in vote_runs:
+        def _extract_gap_votes(runs, cid, line_cnt):
+            g_votes = []
+            for r in runs:
                 if cid not in r:
                     continue
                 a_ln = max(1, min(line_cnt, int(r[cid]["anchor_line"])))
                 pos = r[cid]["position"]
                 t_gap = (a_ln - 1) if pos == "before" else a_ln
-                gap_votes.append((t_gap, a_ln, pos, r[cid].get("reason", "")))
+                g_votes.append((t_gap, a_ln, pos, r[cid].get("reason", "")))
+            return g_votes
+
+        choices_by_id = {}
+        non_unanimous_cids = []
+        cand_by_cid = {c["id"]: (item["page_no"], c) for item in plus_items for c in item["candidates"]}
+
+        for cid, meta in meta_by_id.items():
+            line_cnt = meta["line_count"]
+            gap_votes = _extract_gap_votes(vote_runs, cid, line_cnt)
             if not gap_votes:
                 continue
             counts = Counter(g for g, _, _, _ in gap_votes)
-            max_cnt = max(counts.values())
-            tops = [g for g, cnt in counts.items() if cnt == max_cnt]
-            winner_gap = cur_gap if (len(tops) > 1 and cur_gap in tops) else tops[0]
-            win_entry = next((it for it in gap_votes if it[0] == winner_gap and it[3]), None)
-            if win_entry is None:
-                win_entry = next((it for it in gap_votes if it[0] == winner_gap), gap_votes[0])
-            _, win_aln, win_pos, win_reason = win_entry
-            choices_by_id[cid] = {
-                "target_gap": winner_gap,
-                "anchor_line": win_aln,
-                "position": win_pos,
-                "reason": f"{max_cnt}/{len(gap_votes)}표" + (f" · {win_reason}" if win_reason else ""),
-            }
+            if len(counts) == 1 and len(gap_votes) >= total_votes:
+                winner_gap = next(iter(counts.keys()))
+                win_entry = next((it for it in gap_votes if it[3]), gap_votes[0])
+                _, win_aln, win_pos, win_reason = win_entry
+                choices_by_id[cid] = {
+                    "target_gap": winner_gap,
+                    "anchor_line": win_aln,
+                    "position": win_pos,
+                    "reason": f"{len(gap_votes)}/{len(gap_votes)} 만장일치" + (f" · {win_reason}" if win_reason else ""),
+                }
+            else:
+                non_unanimous_cids.append(cid)
+
+        if non_unanimous_cids and not self._cancelled:
+            focused_by_page = {}
+            for cid in non_unanimous_cids:
+                if cid in cand_by_cid:
+                    p_no_f, cand_f = cand_by_cid[cid]
+                    focused_by_page.setdefault(p_no_f, []).append(cand_f)
+            focused_items = [{"page_no": p_no_f, "candidates": cands_f} for p_no_f, cands_f in sorted(focused_by_page.items())]
+            focus_votes = 3
+            self.progress_stage.emit(f"5/5 plus 불일치 집중 재투표 (0/{focus_votes})")
+            self.progress.emit(0, focus_votes)
+            self.log.emit(f"plus 만장일치 미달 {len(non_unanimous_cids)}건 집중 재투표 시작 ({focus_votes}회)")
+            focused_runs = []
+            try:
+                with ThreadPoolExecutor(max_workers=focus_votes) as ex_f:
+                    f_futs = {
+                        ex_f.submit(
+                            transcriber.verify_plus_positions,
+                            focused_items,
+                            cancelled_fn=lambda: self._cancelled,
+                            max_concurrent=max(1, int(self.opts.gemini_max_concurrent)),
+                            log_cb=self._log_and_track,
+                            original_loader=original_loader,
+                            batch_size=1,
+                            temperature=0.2,
+                            label_prefix=f"plus 집중 재투표({r_idx + 1}/{focus_votes})",
+                        ): r_idx
+                        for r_idx in range(focus_votes)
+                    }
+                    done_f = 0
+                    for fut in as_completed(f_futs):
+                        if self._cancelled:
+                            break
+                        r_map = fut.result()
+                        if isinstance(r_map, dict):
+                            focused_runs.append(r_map)
+                        done_f += 1
+                        self.progress_stage.emit(f"5/5 plus 불일치 집중 재투표 ({done_f}/{focus_votes})")
+                        self.progress.emit(done_f, focus_votes)
+                        self._emit_token_usage(transcriber)
+            except InterruptedError:
+                return ordered, chapters, True
+            except Exception as exc:
+                self.log.emit(f"[plus 집중 재투표 실패 · 기존 투표 기준 유지] {exc}")
+
+            for cid in non_unanimous_cids:
+                meta = meta_by_id[cid]
+                line_cnt = meta["line_count"]
+                cur_gap = meta["cur_gap"]
+                use_votes = _extract_gap_votes(focused_runs, cid, line_cnt) if focused_runs else _extract_gap_votes(vote_runs, cid, line_cnt)
+                if not use_votes:
+                    continue
+                counts = Counter(g for g, _, _, _ in use_votes)
+                max_cnt = max(counts.values())
+                tops = [g for g, cnt in counts.items() if cnt == max_cnt]
+                winner_gap = cur_gap if (len(tops) > 1 and cur_gap in tops) else tops[0]
+                win_entry = next((it for it in use_votes if it[0] == winner_gap and it[3]), None)
+                if win_entry is None:
+                    win_entry = next((it for it in use_votes if it[0] == winner_gap), use_votes[0])
+                _, win_aln, win_pos, win_reason = win_entry
+                prefix = "집중 재투표 " if focused_runs else ""
+                choices_by_id[cid] = {
+                    "target_gap": winner_gap,
+                    "anchor_line": win_aln,
+                    "position": win_pos,
+                    "reason": f"{prefix}{max_cnt}/{len(use_votes)}표" + (f" · {win_reason}" if win_reason else ""),
+                }
 
         moved_pages = 0
         pages_to_update = {}
@@ -1013,133 +1003,3 @@ class ContentCheckWorkerMixin:
             self.log.emit(f"plus 삽입 위치 수정 반영 완료: {moved_pages}페이지 수정 · EPUB 재생성")
         return ordered, chapters, False
 
-    def _verify_change_orders_after_review(self, transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design, change_swaps_by_page):
-        by_page = {int(entry.get("page_no", 0)): entry for entry in ordered if entry.get("type") == "text"}
-        change_items = []
-        meta_by_id = {}
-        for p_no in sorted(change_swaps_by_page):
-            ent = by_page.get(p_no)
-            if not ent:
-                continue
-            paras = [pr for pr in ent.get("paragraphs", []) if pr.plain_text.strip() or pr.is_scene_break]
-            if len(paras) < 2:
-                continue
-            cands = []
-            for seq_i, ev in enumerate(change_swaps_by_page[p_no], start=1):
-                ka = strip_for_diff(ev.get("text_a", ""))
-                kb = strip_for_diff(ev.get("text_b", ""))
-                if not ka or not kb or ka == kb:
-                    continue
-                idx_a = next((i for i, pr in enumerate(paras) if strip_for_diff(pr.plain_text) == ka), -1)
-                idx_b = next((i for i, pr in enumerate(paras) if strip_for_diff(pr.plain_text) == kb), -1)
-                if idx_a < 0 or idx_b < 0 or idx_a == idx_b:
-                    continue
-                lo = max(0, min(idx_a, idx_b) - 1)
-                hi = min(len(paras), max(idx_a, idx_b) + 2)
-                swapped_list = [pr.plain_text.strip() for pr in paras]
-                kept_list = list(swapped_list)
-                kept_list[idx_a], kept_list[idx_b] = kept_list[idx_b], kept_list[idx_a]
-                cid = f"chg_p{p_no}_{seq_i}"
-                cands.append({
-                    "id": cid,
-                    "keep": "\n".join(f"{i+1}. {ln}" for i, ln in enumerate(kept_list[lo:hi])),
-                    "swap": "\n".join(f"{i+1}. {ln}" for i, ln in enumerate(swapped_list[lo:hi])),
-                })
-                meta_by_id[cid] = {"page_no": p_no, "ka": ka, "kb": kb}
-            if cands:
-                change_items.append({"page_no": p_no, "candidates": cands})
-        if not change_items:
-            return ordered, chapters, False
-
-        cv_bs = 3
-        temps = [0.2, 0.2]
-        total_votes = len(temps)
-        self.progress_stage.emit(f"5/5 change 순서 확인 (0/{total_votes})")
-        self.progress.emit(0, total_votes)
-        self.log.emit(f"change 순서 재확인 시작 ({total_votes}회 다수결 · 온도 1.0 · 배치 3장): {len(change_items)}페이지 ({len(meta_by_id)}건)")
-
-        from collections import Counter
-        from concurrent.futures import ThreadPoolExecutor, as_completed
-
-        vote_runs = []
-        try:
-            with ThreadPoolExecutor(max_workers=total_votes) as ex_cv:
-                futs = {
-                    ex_cv.submit(
-                        transcriber.verify_change_orders,
-                        change_items,
-                        cancelled_fn=lambda: self._cancelled,
-                        max_concurrent=max(1, int(self.opts.gemini_max_concurrent)),
-                        log_cb=self._log_and_track,
-                        original_loader=original_loader,
-                        batch_size=cv_bs,
-                        temperature=t_val,
-                        label_prefix=f"change 순서 재확인({r_idx + 1}/{total_votes})",
-                    ): r_idx
-                    for r_idx, t_val in enumerate(temps)
-                }
-                done_cv = 0
-                for fut in as_completed(futs):
-                    if self._cancelled:
-                        break
-                    r_map = fut.result()
-                    if isinstance(r_map, dict):
-                        vote_runs.append(r_map)
-                    done_cv += 1
-                    self.progress_stage.emit(f"5/5 change 순서 확인 ({done_cv}/{total_votes})")
-                    self.progress.emit(done_cv, total_votes)
-                    self._emit_token_usage(transcriber)
-        except InterruptedError:
-            return ordered, chapters, True
-        except Exception as exc:
-            self.log.emit(f"[change 순서 재확인 실패 · 넘어감] {exc}")
-            return ordered, chapters, False
-
-        reverted_pages = 0
-        pages_to_revert = {}
-        for cid, meta in meta_by_id.items():
-            votes = [r[cid]["select"] for r in vote_runs if cid in r]
-            if not votes:
-                continue
-            counts = Counter(votes)
-            max_cnt = max(counts.values())
-            tops = [k for k, cnt in counts.items() if cnt == max_cnt]
-            winner = "keep" if len(tops) > 1 else tops[0]
-            if winner == "keep":
-                reason = next((r[cid]["reason"] for r in vote_runs if cid in r and r[cid]["select"] == "keep" and r[cid].get("reason")), "")
-                pages_to_revert.setdefault(meta["page_no"], []).append((meta, f"{max_cnt}/{len(votes)}표" + (f" · {reason}" if reason else "")))
-
-        if not pages_to_revert:
-            self.log.emit("change 순서 재확인 완료: 모든 순서 변경 이상 없음")
-            return ordered, chapters, False
-
-        for p_no in sorted(pages_to_revert):
-            ent = by_page.get(p_no)
-            if not ent:
-                continue
-            paras = [pr for pr in ent.get("paragraphs", []) if pr.plain_text.strip() or pr.is_scene_break]
-            changed_p = False
-            msgs_p = []
-            for meta, reason in pages_to_revert[p_no]:
-                idx_a = next((i for i, pr in enumerate(paras) if strip_for_diff(pr.plain_text) == meta["ka"]), -1)
-                idx_b = next((i for i, pr in enumerate(paras) if strip_for_diff(pr.plain_text) == meta["kb"]), -1)
-                if idx_a >= 0 and idx_b >= 0 and idx_a != idx_b:
-                    paras[idx_a], paras[idx_b] = paras[idx_b], paras[idx_a]
-                    changed_p = True
-                    msg_c = f"[change 순서 재확인 복구] p{p_no}: '{paras[idx_a].plain_text.strip()[:18]}' ↔ '{paras[idx_b].plain_text.strip()[:18]}' 원래 순서로 복구 ({reason})"
-                    msgs_p.append(msg_c)
-                    self.log.emit(msg_c)
-            if changed_p:
-                for idx_u, p_u in enumerate(paras):
-                    p_u.reading_order = idx_u
-                ent["paragraphs"] = paras
-                reverted_pages += 1
-                self.page_status.emit(p_no, "성공", "\n".join(msgs_p), self._paragraphs_to_editable_text(paras))
-
-        if reverted_pages > 0:
-            ordered = deduplicate_entries(sorted(ordered, key=lambda entry: int(entry.get("page_no", 0))))
-            save_ocr_backup(backup_dir, ordered)
-            _, chapters = export_light_novel(DIR_OUT, epub_path.stem, ordered, epub_path, self.opts.save_txt_folder, True, design)
-            self.chapters_updated.emit([c.title for c in chapters if c.title])
-            self.log.emit(f"change 순서 복구 반영 완료: {reverted_pages}페이지 수정 · EPUB 재생성")
-        return ordered, chapters, False

@@ -38,21 +38,33 @@ class IllustTocReviewMixin:
             self.progress.emit(done_b, total_b)
             self._emit_token_usage(transcriber)
 
-        try:
-            detected = transcriber.detect_toc_from_illustrations(
-                illust_pages,
-                cancelled_fn=lambda: self._cancelled,
-                log_cb=self._log_and_track,
-                progress_cb=on_ill_toc_progress,
-                batch_size=ill_bs,
-                max_concurrent=max(1, int(self.opts.gemini_max_concurrent)),
-            )
-            self._emit_token_usage(transcriber)
-        except InterruptedError:
-            raise
-        except Exception as exc:
-            self.log.emit(f"[삽화 목차 판별 실패] {exc}")
-            return ordered, chapters
+        pre_detected_map = getattr(self, "_pre_toc_detected", None) or {}
+        pre_scanned_set = getattr(self, "_pre_toc_scanned_pages", None) or set()
+        remaining_illust = [(p, im) for p, im in illust_pages if p not in pre_scanned_set]
+        detected = [pre_detected_map[p] for p, _ in illust_pages if p in pre_detected_map]
+        if remaining_illust:
+            try:
+                more_detected = transcriber.detect_toc_from_illustrations(
+                    remaining_illust,
+                    cancelled_fn=lambda: self._cancelled,
+                    log_cb=self._log_and_track,
+                    progress_cb=on_ill_toc_progress,
+                    batch_size=ill_bs,
+                    max_concurrent=max(1, int(self.opts.gemini_max_concurrent)),
+                )
+                self._emit_token_usage(transcriber)
+                if more_detected:
+                    detected.extend(more_detected)
+            except InterruptedError:
+                raise
+            except Exception as exc:
+                self.log.emit(f"[삽화 목차 판별 실패] {exc}")
+                if not detected:
+                    return ordered, chapters
+        else:
+            self.progress_stage.emit(f"5/5 삽화 페이지 목차 판별 ({total_ill_batches}/{total_ill_batches})")
+            self.progress.emit(total_ill_batches, total_ill_batches)
+            self.log.emit("사전 목차 검색 결과를 재사용합니다.")
         if not detected:
             return ordered, chapters
         converted = 0

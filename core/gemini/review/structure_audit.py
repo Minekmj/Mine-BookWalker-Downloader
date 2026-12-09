@@ -14,11 +14,13 @@ class StructureAuditMixin:
         epub_structure: Dict,
         contact_sheet: Optional[Image.Image] = None,
         toc_images: Optional[List[Tuple[int, Image.Image]]] = None,
+        printed_toc: Optional[List[str]] = None,
         cancelled_fn: Optional[Callable[[], bool]] = None,
         log_cb: Optional[Callable[[str], None]] = None,
     ) -> Dict:
         from google.genai import types
         payload = {
+            "printed_toc": list(printed_toc or []),
             "source_pages": page_summaries,
             "chapters": chapter_summaries,
             "saved_epub": epub_structure,
@@ -156,6 +158,7 @@ class StructureAuditMixin:
         )
         empty_fixes = {
             "demote_headings": [],
+            "promote_chapters": [],
             "rename_chapters": [],
             "edit_paragraphs": [],
             "set_toc_title": None,
@@ -170,6 +173,7 @@ class StructureAuditMixin:
             "issues": issues,
             "fixes": {
                 "demote_headings": list(fixes.get("demote_headings", []) or []),
+                "promote_chapters": list(fixes.get("promote_chapters", []) or []),
                 "rename_chapters": list(fixes.get("rename_chapters", []) or []),
                 "edit_paragraphs": list(fixes.get("edit_paragraphs", []) or []),
                 "set_toc_title": fixes.get("set_toc_title") if isinstance(fixes.get("set_toc_title"), dict) else None,

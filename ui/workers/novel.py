@@ -8,7 +8,7 @@ from core.export.exporters import export_light_novel, load_ocr_backup, save_ocr_
 from concurrent.futures import ThreadPoolExecutor
 from core.gemini import GeminiTranscriber, parse_api_keys
 from core.gemini.images import annotate_line_numbers, detect_visual_line_spans
-from core.vision.image_utils import load_image_rgb
+from core.vision.image_utils import load_entry_image, load_image_rgb
 from core.vision.novel_detector import SplitPart
 from core.vision.page_pipeline import prepare_text_ocr_image
 from core.config.paths import DIR_BACK_OCR, DIR_EPUB, DIR_OUT
@@ -194,6 +194,87 @@ class NovelMixin():
         transcriber._numbered_loader = _numbered_loader
         self._active_transcriber = transcriber
         transcriber.pool._on_usage_change = lambda u: self.token_usage.emit(u['input_tokens'], u['output_tokens'], u['total_tokens'], u.get('requests', 0))
+        self._pre_toc_detected = {}
+        self._pre_toc_scanned_pages = set()
+        if text_targets and not self._cancelled:
+            pre_toc_pages = []
+            seen_pre_pages = set()
+            for p_no_i in sorted(entries_map):
+                ent_i = entries_map[p_no_i]
+                if ent_i.get("type") != "illustration":
+                    continue
+                if p_no_i <= 0 or (p_no_i == 1 and ent_i.get("is_cover", False)):
+                    continue
+                im_i = load_entry_image(ent_i)
+                if im_i is None:
+                    p_raw = path_by_page.get(p_no_i)
+                    if p_raw is not None and p_raw.is_file():
+                        im_i = load_image_rgb(p_raw)
+                if im_i is not None:
+                    pre_toc_pages.append((p_no_i, im_i))
+                    seen_pre_pages.add(p_no_i)
+            for p_no_t, fn_t in all_text_targets:
+                if p_no_t > 20 or p_no_t in seen_pre_pages:
+                    continue
+                im_t = fn_t() if callable(fn_t) else fn_t
+                if im_t is not None:
+                    pre_toc_pages.append((p_no_t, im_t))
+                    seen_pre_pages.add(p_no_t)
+            if pre_toc_pages:
+                pre_toc_pages.sort(key=lambda x: x[0])
+                pre_bs = max(1, int(getattr(self.opts, "gemini_illust_toc_batch_size", 5)))
+                total_pre_b = max(1, (len(pre_toc_pages) + pre_bs - 1) // pre_bs)
+                self.progress_stage.emit(f"2/5 사전 목차 검색 (0/{total_pre_b})")
+                self.progress.emit(0, total_pre_b)
+                self.log.emit(f"초기 OCR 전 사전 목차 검색 시작: {len(pre_toc_pages)}장 ({pre_bs}장씩 묶음)")
+                def _on_pre_toc_progress(done_b: int, total_b: int):
+                    self.progress_stage.emit(f"2/5 사전 목차 검색 ({done_b}/{total_b})")
+                    self.progress.emit(done_b, total_b)
+                    self._emit_token_usage(transcriber)
+                try:
+                    pre_detected = transcriber.detect_toc_from_illustrations(
+                        pre_toc_pages,
+                        cancelled_fn=lambda: self._cancelled,
+                        log_cb=self._log_and_track,
+                        progress_cb=_on_pre_toc_progress,
+                        batch_size=pre_bs,
+                        max_concurrent=eff_concurrent,
+                    )
+                    self._emit_token_usage(transcriber)
+                    self._pre_toc_scanned_pages = set(seen_pre_pages)
+                    pre_printed_toc = []
+                    seen_toc_str = set()
+                    for item in pre_detected:
+                        p_det = int(item.get("page_no", 0))
+                        if p_det > 0:
+                            self._pre_toc_detected[p_det] = item
+                        if str(item.get("kind", "")).strip().lower() == "toc_list":
+                            raw_entries = [str(e).strip() for e in (item.get("entries", []) or []) if str(e).strip()]
+                            if raw_entries:
+                                ent_det = entries_map.get(p_det)
+                                if ent_det is not None and ent_det.get("type") == "illustration":
+                                    ent_det["toc_entries"] = raw_entries
+                                    toc_title_det = str(item.get("title", "")).strip() or "目次"
+                                    ent_det["toc_title"] = toc_title_det
+                                for re_item in raw_entries:
+                                    if re_item not in seen_toc_str:
+                                        seen_toc_str.add(re_item)
+                                        pre_printed_toc.append(re_item)
+                    if pre_printed_toc:
+                        transcriber._pre_printed_toc = pre_printed_toc
+                        preview_toc = " / ".join(pre_printed_toc[:10]) + (" ..." if len(pre_printed_toc) > 10 else "")
+                        self.log.emit(f"사전 목차 검색 완료: {len(pre_printed_toc)}개 항목 ({preview_toc})")
+                        save_ocr_backup(backup_dir, [entries_map[index] for index in sorted(entries_map)])
+                    else:
+                        self.log.emit("사전 목차 검색 완료: 목차 목록 없음")
+                except InterruptedError:
+                    save_ocr_backup(backup_dir, [entries_map[index] for index in sorted(entries_map)])
+                    self._emit_token_usage(transcriber)
+                    self.log.emit(f"사전 목차 검색 중단됨 · 백업 저장 완료 ({backup_json})")
+                    self.finished_ok.emit(f"중지됨 · 백업 저장 완료 ({backup_json})")
+                    return
+                except Exception as exc:
+                    self.log.emit(f"[사전 목차 검색 실패] {exc}")
         failed_pages = {}
         ocr_ink_ratios: Dict[int, float] = {}
         ocr_used_temps: Dict[int, float] = {}
@@ -316,7 +397,7 @@ class NovelMixin():
                         transcriber.transcribe_pages_parallel(
                             mismatch_targets, batch_size=mm_bs, max_concurrent=self.opts.gemini_max_concurrent,
                             on_batch_done=_save_mm, log_cb=self._log_and_track, cancelled_fn=lambda: self._cancelled,
-                            max_attempts=1, skip_on_empty=True,
+                            skip_on_empty=True,
                         )
                     except InterruptedError:
                         return
