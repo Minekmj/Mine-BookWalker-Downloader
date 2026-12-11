@@ -1,6 +1,6 @@
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import io
-from core.gemini.prompts import TOC_RECONCILE_PROMPT
+from core.gemini.prompts import DUPLICATE_TOC_JUDGE_PROMPT, TOC_RECONCILE_PROMPT
 import json
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -321,3 +321,82 @@ class TocReconcileMixin:
                 raise
 
         return run_chunk_resilient(list(items), list(sample_images or []), label)
+
+    def judge_duplicate_chapters(
+        self,
+        groups: List[Dict],
+        original_loader: Optional[Callable[[int], Optional[Image.Image]]] = None,
+        cancelled_fn: Optional[Callable[[], bool]] = None,
+        log_cb: Optional[Callable[[str], None]] = None,
+    ) -> List[Dict]:
+        if not groups:
+            return []
+        from google.genai import types
+        schema = {
+            "type": "OBJECT",
+            "properties": {
+                "decisions": {
+                    "type": "ARRAY",
+                    "items": {
+                        "type": "OBJECT",
+                        "properties": {
+                            "page_no": {"type": "INTEGER"},
+                            "para_index": {"type": "INTEGER"},
+                            "action": {"type": "STRING", "enum": ["keep", "demote", "delete"]},
+                            "reason": {"type": "STRING"},
+                        },
+                        "required": ["page_no", "para_index", "action", "reason"],
+                    },
+                }
+            },
+            "required": ["decisions"],
+        }
+        prompt = self._extra_prompt("prompt_extra_toc_reconcile") + DUPLICATE_TOC_JUDGE_PROMPT
+        payload = {"groups": groups}
+        contents = [prompt + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))]
+        seen_imgs = set()
+        if original_loader is not None:
+            for grp in groups:
+                for cand in grp.get("candidates", []) or []:
+                    p_no = int(cand.get("page_no", 0) or 0)
+                    if p_no <= 0 or p_no in seen_imgs:
+                        continue
+                    img = original_loader(p_no)
+                    if img is not None:
+                        seen_imgs.add(p_no)
+                        thumb = img.convert("RGB")
+                        thumb.thumbnail((1100, 1400), Image.Resampling.LANCZOS)
+                        buf = io.BytesIO()
+                        thumb.save(buf, format="JPEG", quality=85, optimize=True)
+                        contents.append(f"PAGE {p_no}")
+                        contents.append(types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg"))
+        config = self._make_config(types, 0.1, 8192, schema, "HIGH")
+        data = self._generate_json_with_retry(
+            contents=contents,
+            config=config,
+            cancelled_fn=cancelled_fn,
+            log_cb=log_cb,
+            label="중복 목차 AI 판정",
+            max_attempts=4,
+        )
+        if not isinstance(data, dict):
+            return []
+        out = []
+        for item in data.get("decisions", []) or []:
+            if not isinstance(item, dict):
+                continue
+            try:
+                p_no = int(item.get("page_no", 0))
+                p_idx = int(item.get("para_index", 0))
+            except (TypeError, ValueError):
+                continue
+            act = str(item.get("action", "") or "").strip().lower()
+            if act not in ("keep", "demote", "delete"):
+                continue
+            out.append({
+                "page_no": p_no,
+                "para_index": p_idx,
+                "action": act,
+                "reason": str(item.get("reason", "") or "").strip(),
+            })
+        return out

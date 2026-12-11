@@ -1,6 +1,9 @@
+import re
+import unicodedata
+
 from core.config.paths import DIR_OUT
 from core.export.epub import deduplicate_entries, is_chapter_heading, is_section_heading
-from core.export.epub.chapters import _collect_printed_toc_titles, _ordered_paragraphs
+from core.export.epub.chapters import _collect_printed_toc_titles, _ordered_paragraphs, _toc_norm_key
 from core.export.epub.headings import is_printed_toc_page, is_toc_title_text
 from core.export.epub.text_utils import _clean_ruby, _plain_key
 from core.export.exporters import export_light_novel, save_ocr_backup
@@ -172,10 +175,22 @@ class TocReconcileWorkerMixin:
                     continue
                 target_p = paragraphs[para_index]
                 cur_plain_pre = _clean_ruby(target_p.plain_text).strip()
-                if not target_p.is_heading and not target_p.is_toc_candidate and not target_p.is_bic_candidate:
-                    cur_k = _plain_key(cur_plain_pre)
-                    tit_k = _plain_key(title)
-                    if len(cur_plain_pre) > 35 and tit_k and tit_k not in cur_k and cur_k not in tit_k:
+                if level == 2:
+                    def _bic_inner_key(s: str) -> str:
+                        t = unicodedata.normalize("NFKC", _clean_ruby(s or "")).strip()
+                        t = re.sub(r"^[#＃\s　]+", "", t)
+                        return re.sub(r"[\s　]+", "", t).casefold()
+                    cur_bk = _bic_inner_key(cur_plain_pre)
+                    tit_bk = _bic_inner_key(title)
+                    if not target_p.is_bic_candidate:
+                        if not cur_bk or not tit_bk or cur_bk != tit_bk:
+                            continue
+                    elif cur_bk and tit_bk and cur_bk != tit_bk and tit_bk not in cur_bk and cur_bk not in tit_bk:
+                        continue
+                elif not target_p.is_heading and not target_p.is_toc_candidate and not target_p.is_bic_candidate:
+                    cur_k = unicodedata.normalize("NFKC", _plain_key(cur_plain_pre))
+                    tit_k = unicodedata.normalize("NFKC", _plain_key(title))
+                    if tit_k and tit_k not in cur_k and cur_k not in tit_k:
                         continue
                 old_tagged = self._paragraphs_to_editable_text([target_p])
                 was_title = target_p.is_toc_candidate
@@ -269,65 +284,197 @@ class TocReconcileWorkerMixin:
             self.log.emit(f"목차·구분자 재구성 완료: {applied}건 반영 · 총 {len(chapters)}개 장으로 EPUB 재생성")
         return ordered, chapters
 
-    def _cleanup_duplicate_or_inverted_chapters(self, ordered, chapters, epub_path, backup_dir, design):
-        toc_titles = _collect_printed_toc_titles(ordered)
-        toc_order = {_plain_key(t): idx for idx, (t, _, _) in enumerate(toc_titles)}
-        seen = {}
-        drop_pages = set()
-        for ch in chapters:
-            if not ch.title or is_toc_title_text(ch.title):
-                continue
-            k = _plain_key(ch.title)
-            pages = [int(it.get("page_no", 0)) for it in ch.items if int(it.get("page_no", 0)) > 0]
-            if not pages:
-                continue
-            p_no = min(pages)
-            body_cnt = sum(1 for it in ch.items if it.get("type") in {"paragraph", "illustration", "scene_break"})
-            if k in seen:
-                prev_p, prev_body, prev_title = seen[k]
-                prev_idx = toc_order.get(k, -1)
-                later_conflict = False
-                if prev_idx >= 0:
-                    for ch2 in chapters:
-                        if not ch2.title:
-                            continue
-                        k2 = _plain_key(ch2.title)
-                        idx2 = toc_order.get(k2, -1)
-                        p2s = [int(it.get("page_no", 0)) for it in ch2.items if int(it.get("page_no", 0)) > 0]
-                        if idx2 >= 0 and p2s:
-                            p2 = min(p2s)
-                            if idx2 < prev_idx and prev_p < p2 < p_no:
-                                later_conflict = True
-                                break
-                if later_conflict or (prev_body == 0 and body_cnt > 0):
-                    drop_pages.add((prev_p, k))
-                    seen[k] = (p_no, body_cnt, ch.title)
-                else:
-                    drop_pages.add((p_no, k))
-            else:
-                seen[k] = (p_no, body_cnt, ch.title)
-        if not drop_pages:
-            return ordered, chapters
-        fixed = 0
+    def _cleanup_duplicate_or_inverted_chapters(self, transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design):
+        occurrences_by_key = {}
         for entry in ordered:
             p_no = int(entry.get("page_no", 0))
+            if p_no <= 0:
+                continue
             if entry.get("type") == "illustration":
                 ct = str(entry.get("chapter_title", "")).strip()
-                if ct and (p_no, _plain_key(ct)) in drop_pages:
-                    entry.pop("chapter_title", None)
-                    fixed += 1
-                    self.log.emit(f"[중복 목차 자동 정리] p{p_no}: '{ct}'")
+                if ct and not is_toc_title_text(ct):
+                    k = _toc_norm_key(ct)
+                    if k:
+                        occurrences_by_key.setdefault(k, []).append({
+                            "page_no": p_no,
+                            "para_index": 0,
+                            "type": "illustration",
+                            "text": ct,
+                            "lines": {},
+                        })
             elif entry.get("type") == "text":
                 paras = _ordered_paragraphs(entry.get("paragraphs", []))
-                for pr in paras:
-                    if pr.is_heading and (p_no, _plain_key(pr.plain_text)) in drop_pages:
+                if is_printed_toc_page(paras):
+                    continue
+                line_dict = self._paragraphs_to_line_dict(paras)
+                for idx_p, pr in enumerate(paras):
+                    if is_chapter_heading(pr) or pr.is_toc_candidate:
+                        t_raw = _clean_ruby(pr.plain_text).strip()
+                        if not t_raw or is_toc_title_text(t_raw):
+                            continue
+                        k = _toc_norm_key(t_raw)
+                        if k:
+                            occurrences_by_key.setdefault(k, []).append({
+                                "page_no": p_no,
+                                "para_index": idx_p,
+                                "type": "text",
+                                "text": t_raw,
+                                "lines": line_dict,
+                            })
+
+        dup_groups = []
+        for k, cands in occurrences_by_key.items():
+            if len(cands) >= 2:
+                dup_groups.append({"title_key": k, "candidates": cands})
+
+        if not dup_groups:
+            return ordered, chapters
+
+        decisions_map = {}
+        if transcriber is not None:
+            try:
+                self.log.emit(f"중복 목차 {len(dup_groups)}건 감지 → AI 원본 이미지 대조 판정 시작 (유지/하강/삭제)")
+                decs = transcriber.judge_duplicate_chapters(
+                    dup_groups,
+                    original_loader=original_loader,
+                    cancelled_fn=lambda: self._cancelled,
+                    log_cb=self._log_and_track,
+                )
+                self._emit_token_usage(transcriber)
+                for d in decs:
+                    decisions_map[(d["page_no"], d["para_index"])] = (d["action"], d["reason"])
+            except InterruptedError:
+                raise
+            except Exception as exc:
+                self.log.emit(f"[중복 목차 AI 판정 실패 · 기존 규칙으로 정리] {exc}")
+                decisions_map = {}
+
+        if not decisions_map:
+            toc_titles = _collect_printed_toc_titles(ordered)
+            toc_order = {_plain_key(t): idx for idx, (t, _, _) in enumerate(toc_titles)}
+            seen = {}
+            drop_pages = set()
+            for ch in chapters:
+                if not ch.title or is_toc_title_text(ch.title):
+                    continue
+                k = _plain_key(ch.title)
+                pages = [int(it.get("page_no", 0)) for it in ch.items if int(it.get("page_no", 0)) > 0]
+                if not pages:
+                    continue
+                p_no = min(pages)
+                body_cnt = sum(1 for it in ch.items if it.get("type") in {"paragraph", "illustration", "scene_break"})
+                if k in seen:
+                    prev_p, prev_body, prev_title = seen[k]
+                    prev_idx = toc_order.get(k, -1)
+                    later_conflict = False
+                    if prev_idx >= 0:
+                        for ch2 in chapters:
+                            if not ch2.title:
+                                continue
+                            k2 = _plain_key(ch2.title)
+                            idx2 = toc_order.get(k2, -1)
+                            p2s = [int(it.get("page_no", 0)) for it in ch2.items if int(it.get("page_no", 0)) > 0]
+                            if idx2 >= 0 and p2s:
+                                p2 = min(p2s)
+                                if idx2 < prev_idx and prev_p < p2 < p_no:
+                                    later_conflict = True
+                                    break
+                    if later_conflict or (prev_body == 0 and body_cnt > 0):
+                        drop_pages.add((prev_p, k))
+                        seen[k] = (p_no, body_cnt, ch.title)
+                    else:
+                        drop_pages.add((p_no, k))
+                else:
+                    seen[k] = (p_no, body_cnt, ch.title)
+            if not drop_pages:
+                return ordered, chapters
+            fixed = 0
+            for entry in ordered:
+                p_no = int(entry.get("page_no", 0))
+                if entry.get("type") == "illustration":
+                    ct = str(entry.get("chapter_title", "")).strip()
+                    if ct and (p_no, _plain_key(ct)) in drop_pages:
+                        entry.pop("chapter_title", None)
+                        fixed += 1
+                        self.log.emit(f"[중복 목차 자동 정리] p{p_no}: '{ct}'")
+                elif entry.get("type") == "text":
+                    paras = _ordered_paragraphs(entry.get("paragraphs", []))
+                    for pr in paras:
+                        if pr.is_heading and (p_no, _plain_key(pr.plain_text)) in drop_pages:
+                            pr.is_heading = False
+                            pr.heading_level = 0
+                            pr.block_type = "paragraph"
+                            pr.is_toc_candidate = False
+                            fixed += 1
+                            self.log.emit(f"[중복 목차 자동 정리] p{p_no}: '{pr.plain_text.strip()[:30]}'")
+                    entry["paragraphs"] = paras
+            if fixed > 0:
+                ordered = deduplicate_entries(sorted(ordered, key=lambda entry: int(entry.get("page_no", 0))))
+                save_ocr_backup(backup_dir, ordered)
+                _, chapters = export_light_novel(DIR_OUT, epub_path.stem, ordered, epub_path, self.opts.save_txt_folder, True, design)
+                self.chapters_updated.emit([c.title for c in chapters if c.title])
+            return ordered, chapters
+
+        by_page = {int(entry.get("page_no", 0)): entry for entry in ordered}
+        fixed = 0
+        touched_pages = {}
+        for grp in dup_groups:
+            for cand in sorted(grp["candidates"], key=lambda c: -int(c["para_index"])):
+                p_no = cand["page_no"]
+                p_idx = cand["para_index"]
+                act, reason = decisions_map.get((p_no, p_idx), ("keep", ""))
+                entry = by_page.get(p_no)
+                if not entry:
+                    continue
+                if entry.get("type") == "illustration":
+                    ct = str(entry.get("chapter_title", "")).strip()
+                    if act in ("demote", "delete") and ct:
+                        entry.pop("chapter_title", None)
+                        fixed += 1
+                        lbl = "하강" if act == "demote" else "삭제"
+                        self.log.emit(f"[중복 목차 AI 판정 · {lbl}] p{p_no}: '{ct}'" + (f" ({reason})" if reason else ""))
+                    elif act == "keep" and ct:
+                        self.log.emit(f"[중복 목차 AI 판정 · 유지(승격)] p{p_no}: '{ct}'" + (f" ({reason})" if reason else ""))
+                elif entry.get("type") == "text":
+                    paras = _ordered_paragraphs(entry.get("paragraphs", []))
+                    if not (0 <= p_idx < len(paras)):
+                        continue
+                    pr = paras[p_idx]
+                    t_disp = pr.plain_text.strip()[:30]
+                    if act == "keep":
+                        pr.is_toc_entry = False
+                        pr.is_scene_break = False
+                        pr.is_heading = True
+                        pr.heading_level = 1
+                        pr.block_type = "chapter_heading"
+                        pr.is_toc_candidate = True
+                        pr.is_bic_candidate = False
+                        self.log.emit(f"[중복 목차 AI 판정 · 유지(승격)] p{p_no}: '{t_disp}'" + (f" ({reason})" if reason else ""))
+                    elif act == "demote":
                         pr.is_heading = False
                         pr.heading_level = 0
                         pr.block_type = "paragraph"
                         pr.is_toc_candidate = False
+                        pr.is_bic_candidate = False
                         fixed += 1
-                        self.log.emit(f"[중복 목차 자동 정리] p{p_no}: '{pr.plain_text.strip()[:30]}'")
-                entry["paragraphs"] = paras
+                        msg = f"[중복 목차 AI 판정 · 하강] '{t_disp}' → 일반 문단" + (f" ({reason})" if reason else "")
+                        touched_pages.setdefault(p_no, []).append(msg)
+                        self.log.emit(f"[중복 목차 AI 판정 · 하강] p{p_no}: '{t_disp}'" + (f" ({reason})" if reason else ""))
+                    elif act == "delete":
+                        paras.pop(p_idx)
+                        for idx_u, p_u in enumerate(paras):
+                            p_u.reading_order = idx_u
+                        entry["paragraphs"] = paras
+                        fixed += 1
+                        msg = f"[중복 목차 AI 판정 · 삭제] '{t_disp}' 행 삭제" + (f" ({reason})" if reason else "")
+                        touched_pages.setdefault(p_no, []).append(msg)
+                        self.log.emit(f"[중복 목차 AI 판정 · 삭제] p{p_no}: '{t_disp}'" + (f" ({reason})" if reason else ""))
+
+        for p_no, msgs in touched_pages.items():
+            ent_u = by_page.get(p_no)
+            if ent_u and ent_u.get("type") == "text":
+                self.page_status.emit(p_no, "성공", "\n".join(msgs), self._paragraphs_to_editable_text(ent_u.get("paragraphs", [])))
+
         if fixed > 0:
             ordered = deduplicate_entries(sorted(ordered, key=lambda entry: int(entry.get("page_no", 0))))
             save_ocr_backup(backup_dir, ordered)

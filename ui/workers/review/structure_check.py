@@ -42,7 +42,7 @@ class StructureCheckWorkerMixin:
             entries[:] = ordered
         if reconcile_enabled and not self._cancelled:
             ordered, chapters = self._reconcile_toc_headings(transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design)
-            ordered, chapters = self._cleanup_duplicate_or_inverted_chapters(ordered, chapters, epub_path, backup_dir, design)
+            ordered, chapters = self._cleanup_duplicate_or_inverted_chapters(transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design)
             entries[:] = ordered
             if self._cancelled:
                 return
@@ -67,7 +67,7 @@ class StructureCheckWorkerMixin:
                 return
             
             ordered, chapters = self._reconcile_toc_headings(transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design)
-            ordered, chapters = self._cleanup_duplicate_or_inverted_chapters(ordered, chapters, epub_path, backup_dir, design)
+            ordered, chapters = self._cleanup_duplicate_or_inverted_chapters(transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design)
             entries[:] = ordered
             if self._cancelled:
                 return
