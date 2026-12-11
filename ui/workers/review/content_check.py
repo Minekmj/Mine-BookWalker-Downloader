@@ -139,6 +139,17 @@ def apply_review_commands(old_text: str, commands: list, prev_page_text: str = "
             if "\n" in a_str or "\r" in a_str or "\n" in b_str or "\r" in b_str:
                 errors.append(f"#{idx} replace: 줄바꿈(\\n)을 포함하거나 여러 줄을 합칠 수 없음 (한 줄 내부만 수정하고 줄 추가는 plus 사용)")
                 continue
+            for _tag in ("title", "bic"):
+                _a_has = bool(re.search(rf"<\s*/?{_tag}\b", a_str, re.IGNORECASE))
+                _b_has = bool(re.search(rf"<\s*/?{_tag}\b", b_str, re.IGNORECASE))
+                if _a_has and not _b_has:
+                    _full_m = re.fullmatch(rf"\s*<{_tag}\b[^>]*>(.*)</{_tag}>\s*", a_str, re.IGNORECASE | re.DOTALL)
+                    if _full_m:
+                        _inner_b = b_str.strip()
+                        b_str = f"<{_tag}>{_inner_b}</{_tag}>" if _inner_b else a_str
+                    else:
+                        b_str = a_str
+                    break
             if a_str == b_str or _norm_width_and_quotes(a_str) == _norm_width_and_quotes(b_str):
                 continue
 
@@ -615,6 +626,13 @@ class ContentCheckWorkerMixin:
                     except Exception as exc:
                         self.log.emit(f"[체크 재시도 오류 · 넘어감] {exc}")
 
+            if approved_map and not self._cancelled:
+                approved_map, cancelled_mv = self._vote_minus_deletions_after_review(
+                    transcriber, approved_map, by_page, original_loader
+                )
+                if cancelled_mv:
+                    return ordered, chapters, True
+
             changed = 0
             page_select = {}
             for page_no in sorted(approved_map):
@@ -668,16 +686,6 @@ class ContentCheckWorkerMixin:
                         if edited:
                             new_text = edited
 
-                removed_title_keys = set()
-                removed_bic_keys = set()
-                for act in cmd_descs:
-                    if act[0] == "replace":
-                        _, a_s, b_s = act
-                        if "<title" in a_s.lower() and "<title" not in b_s.lower():
-                            removed_title_keys.add(_plain_key(strip_for_diff(b_s)))
-                        if "<bic" in a_s.lower() and "<bic" not in b_s.lower():
-                            removed_bic_keys.add(_plain_key(strip_for_diff(b_s)))
-
                 prev_heading_map = {
                     _plain_key(p.plain_text): (p.is_heading, p.heading_level, p.block_type, p.is_toc_candidate, p.is_bic_candidate, p.is_toc_entry)
                     for p in old_paras
@@ -696,10 +704,6 @@ class ContentCheckWorkerMixin:
                     k = _plain_key(np_obj.plain_text)
                     if k in prev_heading_map:
                         ih, hl, bt, itc, ibc, ite = prev_heading_map[k]
-                        if k in removed_title_keys and itc:
-                            continue
-                        if k in removed_bic_keys and ibc:
-                            continue
                         if ih and not np_obj.is_heading:
                             np_obj.is_heading = ih
                             np_obj.heading_level = hl
@@ -765,6 +769,116 @@ class ContentCheckWorkerMixin:
             if self._cancelled:
                 return ordered, chapters, True
         return ordered, chapters, False
+
+    def _vote_minus_deletions_after_review(self, transcriber, approved_map: dict, by_page: dict, original_loader):
+        minus_items = []
+        meta_by_id = {}
+        cmd_key_by_pos = {}
+        seq = 1
+        for p_no in sorted(approved_map):
+            ent = by_page.get(p_no)
+            if not ent or ent.get("type") != "text":
+                continue
+            line_map = self._paragraphs_to_line_dict(ent.get("paragraphs", []))
+            targets = []
+            for c_idx, cmd in enumerate(approved_map[p_no]):
+                if not isinstance(cmd, dict):
+                    continue
+                func = str(cmd.get("func") or cmd.get("op") or "").strip().lower()
+                if func != "minus":
+                    continue
+                lid = _norm_line_id(cmd.get("A", ""))
+                if lid not in line_map:
+                    continue
+                cid = f"m_p{p_no}_{seq}"
+                seq += 1
+                t_txt = line_map[lid]
+                targets.append({"id": cid, "line_id": lid, "target_text": t_txt})
+                meta_by_id[cid] = {"page_no": p_no, "cmd_idx": c_idx, "line_id": lid, "target_text": t_txt}
+                cmd_key_by_pos[(p_no, c_idx)] = cid
+            if targets:
+                minus_items.append({"page_no": p_no, "lines": line_map, "targets": targets})
+
+        if not minus_items:
+            return approved_map, False
+
+        temps = [0.2, 0.2, 0.2]
+        total_votes = len(temps)
+        self.progress_stage.emit(f"5/5 minus 삭제 3표 만장일치 투표 (0/{total_votes})")
+        self.progress.emit(0, total_votes)
+        self.log.emit(f"minus 삭제 3표 만장일치 투표 시작 ({total_votes}회 · 1페이지씩): {len(minus_items)}페이지 ({len(meta_by_id)}건)")
+
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        vote_runs = []
+        try:
+            with ThreadPoolExecutor(max_workers=total_votes) as ex_mv:
+                futs = {
+                    ex_mv.submit(
+                        transcriber.verify_minus_deletions,
+                        minus_items,
+                        cancelled_fn=lambda: self._cancelled,
+                        max_concurrent=max(1, int(self.opts.gemini_max_concurrent)),
+                        log_cb=self._log_and_track,
+                        original_loader=original_loader,
+                        batch_size=1,
+                        temperature=t_val,
+                        label_prefix=f"minus 삭제 투표({r_idx + 1}/{total_votes})",
+                    ): r_idx
+                    for r_idx, t_val in enumerate(temps)
+                }
+                done_mv = 0
+                for fut in as_completed(futs):
+                    if self._cancelled:
+                        break
+                    r_map = fut.result()
+                    if isinstance(r_map, dict):
+                        vote_runs.append(r_map)
+                    done_mv += 1
+                    self.progress_stage.emit(f"5/5 minus 삭제 3표 만장일치 투표 ({done_mv}/{total_votes})")
+                    self.progress.emit(done_mv, total_votes)
+                    self._emit_token_usage(transcriber)
+        except InterruptedError:
+            return approved_map, True
+        except Exception as exc:
+            self.log.emit(f"[minus 삭제 투표 실패 · 삭제 전부 취소] {exc}")
+            vote_runs = []
+
+        if self._cancelled:
+            return approved_map, True
+
+        approved_cids = set()
+        for cid, meta in meta_by_id.items():
+            votes = [r[cid] for r in vote_runs if isinstance(r, dict) and cid in r]
+            del_cnt = sum(1 for v in votes if v.get("decision") == "delete")
+            txt_p = meta["target_text"][:28] + ("…" if len(meta["target_text"]) > 28 else "")
+            if len(votes) == total_votes and del_cnt == total_votes:
+                approved_cids.add(cid)
+                reason_s = next((v.get("reason", "") for v in votes if v.get("reason")), "")
+                self.log.emit(
+                    f"[minus 삭제 확정 ({del_cnt}/{total_votes} 만장일치)] p{meta['page_no']}: {_format_line_label(meta['line_id'])}('{txt_p}') 삭제 승인"
+                    + (f" ({reason_s})" if reason_s else "")
+                )
+            else:
+                cancel_reason = next((v.get("reason", "") for v in votes if v.get("decision") != "delete" and v.get("reason")), "")
+                if not cancel_reason:
+                    cancel_reason = next((v.get("reason", "") for v in votes if v.get("reason")), "")
+                self.log.emit(
+                    f"[minus 삭제 취소 ({del_cnt}/{len(votes)}표 · 만장일치 미달)] p{meta['page_no']}: {_format_line_label(meta['line_id'])}('{txt_p}') 삭제 취소"
+                    + (f" ({cancel_reason})" if cancel_reason else "")
+                )
+
+        filtered_map = {}
+        for p_no, cmds in approved_map.items():
+            kept_cmds = []
+            for c_idx, cmd in enumerate(cmds):
+                cid = cmd_key_by_pos.get((p_no, c_idx))
+                if cid is not None and cid not in approved_cids:
+                    continue
+                kept_cmds.append(cmd)
+            if kept_cmds:
+                filtered_map[p_no] = kept_cmds
+        return filtered_map, False
 
     def _verify_plus_positions_after_review(self, transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design, plus_inserted_by_page):
         by_page = {int(entry.get("page_no", 0)): entry for entry in ordered if entry.get("type") == "text"}

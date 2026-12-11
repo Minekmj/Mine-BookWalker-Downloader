@@ -7,7 +7,7 @@ from PIL import Image
 
 from core.gemini.markup import _is_empty_response_error, _is_json_parse_error
 from core.gemini.images import annotate_line_numbers, draw_grid_on_numbered_image
-from core.gemini.prompts import CONTENT_REVIEW_PROMPT_TEMPLATE, PAGE_CHECK_PROMPT, PLUS_POSITION_VERIFY_PROMPT, VERIFY_REVIEW_COMMANDS_PROMPT
+from core.gemini.prompts import CONTENT_REVIEW_PROMPT_TEMPLATE, MINUS_VOTE_PROMPT, PAGE_CHECK_PROMPT, PLUS_POSITION_VERIFY_PROMPT, VERIFY_REVIEW_COMMANDS_PROMPT
 from core.gemini.review.base import _HANGUL_RE, is_retryable_review_error
 
 
@@ -568,6 +568,148 @@ class ContentReviewMixin:
         else:
             ex.shutdown(wait=True)
         return choices_by_id
+
+    def verify_minus_deletions(
+        self,
+        minus_items: List[Dict],
+        cancelled_fn: Optional[Callable[[], bool]] = None,
+        max_concurrent: int = 4,
+        progress_cb: Optional[Callable[[int, int], None]] = None,
+        log_cb: Optional[Callable[[str], None]] = None,
+        original_loader: Optional[Callable[[int], Optional[Image.Image]]] = None,
+        batch_size: int = 1,
+        temperature: float = 0.2,
+        label_prefix: str = "minus 삭제 투표",
+    ) -> Dict[str, Dict]:
+        if not minus_items:
+            return {}
+        from google.genai import types
+        schema = {
+            "type": "OBJECT",
+            "properties": {
+                "votes": {
+                    "type": "ARRAY",
+                    "items": {
+                        "type": "OBJECT",
+                        "properties": {
+                            "id": {"type": "STRING"},
+                            "decision": {"type": "STRING", "enum": ["delete", "cancel"]},
+                            "reason": {"type": "STRING"},
+                        },
+                        "required": ["id", "decision", "reason"],
+                    },
+                }
+            },
+            "required": ["votes"],
+        }
+        bs = max(1, int(batch_size))
+        batches = [minus_items[i:i + bs] for i in range(0, len(minus_items), bs)]
+        total_batches = len(batches)
+        key_cap = max(1, self.pool.slot_count() * 2) if hasattr(self.pool, "slot_count") else 2
+        workers = max(1, min(key_cap, int(max_concurrent), total_batches))
+        votes_by_id: Dict[str, Dict] = {}
+        done_count = 0
+
+        def run_minus_resilient(sub_batch: List[Dict], label: str) -> List[Dict]:
+            contents = ["DATA:"]
+            for item in sub_batch:
+                p_no = int(item["page_no"])
+                payload_obj = {
+                    "page_no": p_no,
+                    "lines": item.get("lines", {}),
+                    "targets": item.get("targets", []),
+                }
+                contents.append(
+                    f"### PAGE {p_no} ###\n" + json.dumps(payload_obj, ensure_ascii=False)
+                )
+                if original_loader is not None and p_no > 0:
+                    img = original_loader(p_no)
+                    if img is not None:
+                        num_loader = getattr(self, "_numbered_loader", None)
+                        pre_num = num_loader(p_no) if callable(num_loader) else None
+                        is_vert = (str(getattr(self, "orientation", "vertical")).lower() == "vertical")
+                        if pre_num is not None:
+                            thumb = draw_grid_on_numbered_image(pre_num, img, vertical_text=is_vert)
+                        else:
+                            thumb = annotate_line_numbers(img.convert("RGB"), vertical_text=is_vert, draw_grid=True)
+                        if thumb.width > thumb.height * 1.3:
+                            if thumb.height > 1400:
+                                r = 1400.0 / thumb.height
+                                thumb = thumb.resize((max(1, int(round(thumb.width * r))), 1400), Image.Resampling.LANCZOS)
+                        else:
+                            thumb.thumbnail((1100, 1400), Image.Resampling.LANCZOS)
+                        buf = io.BytesIO()
+                        thumb.save(buf, format="JPEG", quality=85, optimize=True)
+                        contents.append(types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg"))
+            config = self._make_config(types, float(temperature), 8192, schema, "HIGH")
+            if hasattr(config, "model_copy"):
+                config = config.model_copy(update={"system_instruction": self._extra_prompt("prompt_extra_verify_commands") + MINUS_VOTE_PROMPT})
+            try:
+                data = self._generate_json_with_retry(
+                    contents=contents,
+                    config=config,
+                    cancelled_fn=cancelled_fn,
+                    log_cb=log_cb,
+                    label=label,
+                    max_attempts=5,
+                    fast_fail_on_json_error=len(sub_batch) > 1,
+                    fast_fail_on_empty_streak=1 if len(sub_batch) > 1 else 2,
+                )
+            except InterruptedError:
+                raise
+            except Exception as exc:
+                if len(sub_batch) > 1 and (_is_empty_response_error(exc) or _is_json_parse_error(exc) or is_retryable_review_error(exc)):
+                    mid = len(sub_batch) // 2
+                    if log_cb:
+                        log_cb(f"[{label}] 응답 오류로 분할 재시도 ({len(sub_batch)} -> {mid} + {len(sub_batch) - mid}): {exc}")
+                    return run_minus_resilient(sub_batch[:mid], f"{label}-1") + run_minus_resilient(sub_batch[mid:], f"{label}-2")
+                if len(sub_batch) == 1 and (_is_empty_response_error(exc) or _is_json_parse_error(exc)):
+                    return []
+                raise
+            if not isinstance(data, dict):
+                return []
+            return list(data.get("votes", []) or [])
+
+        def run_minus_batch(b_idx: int, batch: List[Dict]) -> List[Dict]:
+            return run_minus_resilient(batch, f"{label_prefix} {b_idx + 1}/{total_batches}")
+
+        ex = ThreadPoolExecutor(max_workers=workers)
+        try:
+            futs = {ex.submit(run_minus_batch, idx, b): idx for idx, b in enumerate(batches)}
+            pending = set(futs.keys())
+            while pending:
+                if cancelled_fn and cancelled_fn():
+                    ex.shutdown(wait=False, cancel_futures=True)
+                    raise InterruptedError("취소됨")
+                done, pending = wait(pending, timeout=0.25, return_when=FIRST_COMPLETED)
+                for fut in done:
+                    try:
+                        for v in fut.result():
+                            if not isinstance(v, dict):
+                                continue
+                            cid = str(v.get("id", "") or "").strip()
+                            dec = str(v.get("decision", "") or "").strip().lower()
+                            if dec not in ("delete", "cancel"):
+                                dec = "cancel"
+                            if cid:
+                                votes_by_id[cid] = {
+                                    "decision": dec,
+                                    "reason": str(v.get("reason", "") or "").strip(),
+                                }
+                    except InterruptedError:
+                        raise
+                    except Exception as exc:
+                        if log_cb:
+                            log_cb(f"[minus 삭제 투표 오류 · 취소 안전 처리] {exc}")
+                    done_count += 1
+                    if progress_cb:
+                        progress_cb(done_count, total_batches)
+        except BaseException:
+            ex.shutdown(wait=False, cancel_futures=True)
+            raise
+        else:
+            ex.shutdown(wait=True)
+        return votes_by_id
 
     def check_pages_after_review(
         self,
