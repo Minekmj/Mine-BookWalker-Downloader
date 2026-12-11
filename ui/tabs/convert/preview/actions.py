@@ -82,6 +82,8 @@ class PreviewActionsMixin:
             key = self._classification_key(self._cur_file_idx, self._cur_sub_idx, part)
             self._classification_overrides[key] = bool(checked)
         self.adv["classification_overrides"] = dict(self._classification_overrides)
+        if hasattr(self, "_resolved_page_cache"):
+            self._resolved_page_cache.pop(self._cur_file_idx, None)
         self.settingsChanged.emit()
         self._refresh_preview()
 
@@ -91,6 +93,8 @@ class PreviewActionsMixin:
         fname = self._preview_files[self._cur_file_idx].name
         self._illust_no_merge[fname] = True
         self.adv["illust_no_merge"] = dict(self._illust_no_merge)
+        if hasattr(self, "_resolved_page_cache"):
+            self._resolved_page_cache.pop(self._cur_file_idx, None)
         self.settingsChanged.emit()
         self._refresh_preview()
 
@@ -115,6 +119,8 @@ class PreviewActionsMixin:
         key = self._classification_key(self._cur_file_idx, self._cur_sub_idx, part)
         self._illust_trim_overrides[key] = bool(checked)
         self.adv["illust_trim_overrides"] = dict(self._illust_trim_overrides)
+        if hasattr(self, "_resolved_page_cache"):
+            self._resolved_page_cache.pop(self._cur_file_idx, None)
         self.settingsChanged.emit()
         self._refresh_preview()
 
@@ -122,7 +128,8 @@ class PreviewActionsMixin:
         self._cover_crop_req_id = getattr(self, "_cover_crop_req_id", 0) + 1
         req_id = self._cover_crop_req_id
         self._cancel_worker_attr("_cover_crop_worker")
-        worker = CoverCropWorker(req_id, action_mode, self._preview_files[0], self)
+        cover_idx = self._first_non_blank_file_idx() if hasattr(self, '_first_non_blank_file_idx') else 0
+        worker = CoverCropWorker(req_id, action_mode, self._preview_files[cover_idx], self)
         worker.completed.connect(self._on_cover_crop_worker_completed)
         self._track_bg_worker(worker)
         self._cover_crop_worker = worker
@@ -183,6 +190,8 @@ class PreviewActionsMixin:
             return
         self.adv["cover_crop_enabled"] = bool(enabled)
         self.adv["cover_crop_rect"] = list(self._cover_crop_rect) if self._cover_crop_rect else None
+        if hasattr(self, "_resolved_page_cache"):
+            self._resolved_page_cache.pop(self._cur_file_idx, None)
         self.settingsChanged.emit()
         self._refresh_preview()
 
@@ -235,6 +244,8 @@ class PreviewActionsMixin:
             self._illust_side_crops.pop(key, None)
         self.adv["illust_side_crops"] = dict(self._illust_side_crops)
         self._side_crop_editing = False
+        if hasattr(self, "_resolved_page_cache"):
+            self._resolved_page_cache.pop(self._cur_file_idx, None)
         self.settingsChanged.emit()
         self._refresh_preview()
 
@@ -253,5 +264,7 @@ class PreviewActionsMixin:
         self.adv["illust_side_crops"] = dict(self._illust_side_crops)
         self._side_crop_pending = (0.0, 0.0)
         self._side_crop_editing = False
+        if hasattr(self, "_resolved_page_cache"):
+            self._resolved_page_cache.pop(self._cur_file_idx, None)
         self.settingsChanged.emit()
         self._refresh_preview()

@@ -273,3 +273,16 @@ STRUCTURE_AUDIT_PROMPT = """完成した電子書籍の構造を検査し、修�
 根拠が明確な問題およびreasonは必ず韓国語（한국어）で記述してください（issuesは最大8件）。"""
 
 
+MISSING_TOC_CHECK_AND_PAGE_PROMPT = """あなたは電子書籍の欠落章見出し確認およびページ番号読み取りエンジンです。
+対象ページ（PAGE <page_no>）のOCR情報（存在する場合）およびページ原本画像、さらに上端余白（ノンブル・柱）の切り抜き画像（HEADER <page_no>、存在する場合）を確認し、次の2点を行ってください。
+1. 【章見出しの存在確認】指定された chapter_title（target_title）が、このページ（PAGE <page_no>）に「章の開始見出しとして実際に印刷・描画されているか」を確認してください。
+   - 存在する場合：found=true とし、既存テキストページ（type='text'、linesあり）なら commands（plus または replace のみ使用、minus/sum/change・全文書き直しは厳禁）と para_index を返し、need_full_reocr=false, paragraphs=[] にしてください。type='illustration' の扉絵なら commands=[], paragraphs=[], need_full_reocr=false, para_index=0 としてください。
+   - 存在しない場合（本文の文脈・場面転換だけの推測は絶対禁止）：found=false, commands=[], paragraphs=[], para_index=0 としてください。
+2. 【印刷ページ番号の読み取り】HEADER <page_no>（上端切り抜き画像）または PAGE <page_no> の上端・下端に記載されている「印刷されたページ番号（ノンブル、アラビア数字・漢数字を含む）」を読み取り、整数 printed_page_no として返してください。ページ番号が記載されていない（扉絵・挿絵・白紙・判読不能など）場合は printed_page_no=null としてください。
+reasonは必ず韓国語（한국어）で記述してください。
+"""
+
+
+TOC_PAGE_NUMBERS_PROMPT = """あなたは印刷された目次ページ画像から各章タイトルに対応する「印刷ページ番号（ノンブル）」を読み取るエンジンです。
+添付された目次ページ画像を確認し、指定された各タイトル（titles）について、目次に記載されている開始ページ番号を整数（printed_page_no）で返してください。記載がない・判読できない場合は null にしてください。タイトル文字列は入力と完全一致のまま返してください。
+"""

@@ -18,6 +18,16 @@ _SOURCE_CONFIG_KEYS = (
 _SOURCE_MAP_KEYS = ("classification_overrides", "illust_trim_overrides", "illust_side_crops", "illust_no_merge", "no_auto_separate")
 
 
+
+def lookup_page_override(mapping: dict, source_name: str, part_index: int, fp: str):
+    if not mapping:
+        return None, False
+    exact = f"{source_name}::{part_index}::{fp}"
+    if exact in mapping:
+        return mapping[exact], True
+    return None, False
+
+
 def _setting(settings, key, default=None):
     return settings.get(key, default) if isinstance(settings, dict) else getattr(settings, key, default)
 

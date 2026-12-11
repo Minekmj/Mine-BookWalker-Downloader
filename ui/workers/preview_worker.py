@@ -17,6 +17,7 @@ from core.vision.image_utils import (
 from core.vision.cover_extractor import optimize_folder_preset
 from core.vision.mode_detector import detect_folder_mode
 from core.vision.novel_detector import SplitPart
+from ui.workers.entries import lookup_page_override
 from core.vision.page_pipeline import (
     compute_base_parts,
     default_illust_trim_enabled,
@@ -121,7 +122,9 @@ def _apply_side_crops(
     expanded: List[SplitPart] = []
     for idx, part in enumerate(parts):
         key = classification_key_for_part(fname, idx, part)
-        sc = illust_side_crops.get(key)
+        sc, sc_ok = lookup_page_override(illust_side_crops, fname, idx, part.fingerprint or '')
+        if not sc_ok:
+            sc = None
         if part.is_illustration and sc and len(sc) == 2 and (float(sc[0]) > 0.0 or float(sc[1]) > 0.0):
             p_img = part_image(part)
             if p_img is not None and not part_is_blank(part):
@@ -163,9 +166,9 @@ def resolve_parts_for_file(
     fname = file_path.name
     overrides: List[SplitPart] = []
     for part_index, part in enumerate(base_parts):
-        key = classification_key_for_part(fname, part_index, part)
-        if key in classification_overrides:
-            value = bool(classification_overrides[key])
+        ov_val, ov_ok = lookup_page_override(classification_overrides, fname, part_index, part.fingerprint or "")
+        if ov_ok:
+            value = bool(ov_val)
             part = SplitPart(
                 part.image,
                 part.split_note,
@@ -195,9 +198,9 @@ def resolve_parts_for_file(
                 fingerprint=fp,
                 is_blank=blank,
             )
-            merged_key = classification_key_for_part(fname, 0, merged)
-            if merged_key in classification_overrides:
-                val = bool(classification_overrides[merged_key])
+            m_val, m_ok = lookup_page_override(classification_overrides, fname, 0, fp)
+            if m_ok:
+                val = bool(m_val)
                 merged.is_illustration = val
                 merged.analysis_reason = "사용자 지정 삽화" if val else "사용자 지정 본문"
             return _apply_side_crops(
@@ -219,6 +222,43 @@ def resolve_parts_for_file(
         side_crop_editing,
         cur_file_idx,
     )
+
+
+
+def _compose_split_parts_preview(rendered_items: List[Tuple[SplitPart, Image.Image]]) -> Optional[Image.Image]:
+    if not rendered_items:
+        return None
+    if len(rendered_items) == 1:
+        return rendered_items[0][1]
+
+    ill_pos = next((i for i, (p, _) in enumerate(rendered_items) if p.is_illustration), None)
+    if ill_pos is not None:
+        sc_lefts = [item for item in rendered_items if item[0].split_note == "삽화 좌측 본문 분리"]
+        sc_rights = [item for item in rendered_items if item[0].split_note == "삽화 우측 본문 분리"]
+        mids = [rendered_items[ill_pos]]
+        used = set(id(x) for x in sc_lefts + sc_rights + mids)
+        
+        auto_rights = [item for idx_i, item in enumerate(rendered_items) if id(item) not in used and idx_i < ill_pos]
+        auto_lefts = [item for idx_i, item in enumerate(rendered_items) if id(item) not in used and idx_i > ill_pos]
+        ordered = auto_lefts + sc_lefts + mids + sc_rights + auto_rights
+    else:
+        ordered = list(reversed(rendered_items))
+
+    imgs = [im.convert("RGB") for _, im in ordered if im is not None]
+    if not imgs:
+        return None
+    if len(imgs) == 1:
+        return imgs[0]
+
+    max_h = max(im.height for im in imgs)
+    gap = max(18, int(round(max_h * 0.018)))
+    total_w = sum(im.width for im in imgs) + gap * (len(imgs) - 1)
+    canvas = Image.new("RGB", (total_w, max_h), (48, 51, 58))
+    x = 0
+    for im in imgs:
+        canvas.paste(im, (x, 0))
+        x += im.width + gap
+    return canvas
 
 
 class PreviewRenderWorker(QThread):
@@ -277,10 +317,22 @@ class PreviewRenderWorker(QThread):
         if self._cancelled:
             return
 
+
+
         if sub_idx < 0:
             sub_idx = max(0, len(resolved_parts) - 1)
         else:
             sub_idx = max(0, min(sub_idx, len(resolved_parts) - 1))
+
+        raw_group = s.get("group_sub_indices") or [sub_idx]
+        group_indices = [idx for idx in raw_group if 0 <= idx < len(resolved_parts)]
+        if not group_indices:
+            group_indices = [sub_idx]
+
+        if not s["side_crop_editing"] and len(group_indices) > 1:
+            illust_idx = next((idx for idx in group_indices if resolved_parts[idx].is_illustration), None)
+            if illust_idx is not None:
+                sub_idx = illust_idx
 
         part = resolved_parts[sub_idx]
         p_img = part_image(part)
@@ -299,12 +351,48 @@ class PreviewRenderWorker(QThread):
             display_qimg = pil_to_qimage(p_img)
         elif not is_novel:
             display_qimg = pil_to_qimage(p_img)
+        elif not s["side_crop_editing"] and len(group_indices) > 1:
+            r_params = s["render_params"]
+            trim_overrides = s["illust_trim_overrides"]
+            rendered_items: List[Tuple[SplitPart, Image.Image]] = []
+            for g_idx in group_indices:
+                g_part = resolved_parts[g_idx]
+                g_img = part_image(g_part)
+                if g_img is None or part_is_blank(g_part):
+                    continue
+                if g_part.is_illustration:
+                    g_tv, g_tok = lookup_page_override(trim_overrides, file_path.name, g_idx, g_part.fingerprint or '')
+                    if g_tok:
+                        g_trim = bool(g_tv)
+                    else:
+                        g_trim = default_illust_trim_enabled(g_part, {"trim_enabled": r_params["trim_enabled"]})
+                    if g_idx == sub_idx:
+                        trim_this = g_trim
+                    render_part = SplitPart(
+                        g_img,
+                        g_part.split_note,
+                        True,
+                        g_part.analysis_reason,
+                        header_cut_applied=g_part.header_cut_applied,
+                        detected_header_cut_y=g_part.detected_header_cut_y,
+                        is_mini_illust=g_part.is_mini_illust,
+                    )
+                    g_disp = render_illustration_image(render_part, r_params, trim_override=g_trim, side_crop=None)
+                    rendered_items.append((g_part, g_disp))
+                else:
+                    rendered_items.append((g_part, g_img))
+                if self._cancelled:
+                    return
+            composed = _compose_split_parts_preview(rendered_items)
+            display_qimg = pil_to_qimage(composed if composed is not None else p_img)
+            if part.is_illustration:
+                edit_qimg = pil_to_qimage(p_img)
         elif part.is_illustration:
             r_params = s["render_params"]
-            key = classification_key_for_part(file_path.name, sub_idx, part)
             trim_overrides = s["illust_trim_overrides"]
-            if key in trim_overrides:
-                trim_this = bool(trim_overrides[key])
+            t_v, t_ok = lookup_page_override(trim_overrides, file_path.name, sub_idx, part.fingerprint or '')
+            if t_ok:
+                trim_this = bool(t_v)
             else:
                 trim_this = default_illust_trim_enabled(part, {"trim_enabled": r_params["trim_enabled"]})
 
@@ -429,7 +517,7 @@ class PreviewSearchWorker(QThread):
                 if self._cancelled:
                     return
                 part = parts[part_index]
-                if not part_is_blank(part) and (bool(part.is_illustration) == self._target_is_illustration):
+                if (not part_is_blank(part) or (not self._target_is_illustration and file_index > 0)) and (bool(part.is_illustration) == self._target_is_illustration):
                     self.found.emit(self._request_id, file_index, part_index)
                     return
 

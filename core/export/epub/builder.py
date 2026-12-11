@@ -21,7 +21,7 @@ from core.vision.image_utils import load_entry_image
 
 
 def _extract_cover(chapters: List[EpubChapter], cfg: EpubDesignConfig):
-    has_cover = bool(chapters and cfg.cover_enabled and chapters[0].items and chapters[0].items[0].get("type") == "illustration" and chapters[0].items[0].get("is_cover", False) and chapters[0].items[0].get("page_no") == 1)
+    has_cover = bool(chapters and cfg.cover_enabled and chapters[0].items and chapters[0].items[0].get("type") == "illustration" and chapters[0].items[0].get("is_cover", False))
     cover_item = None
     if has_cover:
         cover_item = chapters[0].items.pop(0)

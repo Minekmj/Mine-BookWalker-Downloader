@@ -12,6 +12,43 @@ class PreviewViewerMixin:
         self.btn_side_crop_cancel.setVisible(False)
         self.preview_widget.set_side_crop_enabled(False)
 
+    def _find_preview_page_pos(self, pages, file_idx: int, sub_idx: int) -> int:
+        if not pages:
+            return 0
+        if sub_idx < 0:
+            matches = [i for i, p in enumerate(pages) if p["file_idx"] == file_idx]
+            if matches:
+                return matches[-1]
+        for i, p in enumerate(pages):
+            if p["file_idx"] == file_idx and (p["sub_idx"] == sub_idx or sub_idx in p.get("group_sub_indices", [])):
+                return i
+        for i, p in enumerate(pages):
+            if p["file_idx"] == file_idx:
+                return i
+        for i, p in enumerate(pages):
+            if p["file_idx"] > file_idx:
+                return i
+        return max(0, len(pages) - 1)
+
+    def _update_preview_page_counter(self, pages=None):
+        if pages is None:
+            pages = self._rebuild_preview_pages()
+        total_pages = len(pages)
+        if total_pages == 0:
+            self.spin_page_input.blockSignals(True)
+            self.spin_page_input.setRange(0, 0)
+            self.spin_page_input.setValue(0)
+            self.lbl_total_pages.setText("/ 0")
+            self.spin_page_input.blockSignals(False)
+            return 0
+        pos = self._find_preview_page_pos(pages, self._cur_file_idx, self._cur_sub_idx)
+        self.spin_page_input.blockSignals(True)
+        self.spin_page_input.setRange(1, total_pages)
+        self.spin_page_input.setValue(pos + 1)
+        self.lbl_total_pages.setText(f"/ {total_pages}")
+        self.spin_page_input.blockSignals(False)
+        return pos + 1
+
     def _refresh_preview(self):
         total_files = len(self._preview_files)
         if total_files == 0:
@@ -19,6 +56,7 @@ class PreviewViewerMixin:
             self._cancel_worker_attr("_preview_worker")
             self._last_resolved_file_idx = -1
             self._last_resolved_parts = []
+            self._preview_pages = []
             self.spin_page_input.setRange(0, 0)
             self.spin_page_input.setValue(0)
             self.lbl_total_pages.setText("/ 0")
@@ -30,16 +68,30 @@ class PreviewViewerMixin:
             self.preview_widget.set_image(None)
             return
 
-        self._cur_file_idx = max(0, min(self._cur_file_idx, total_files - 1))
-        self.spin_page_input.blockSignals(True)
-        self.spin_page_input.setRange(1, total_files)
-        self.spin_page_input.setValue(self._cur_file_idx + 1)
-        self.lbl_total_pages.setText(f"/ {total_files}")
-        self.spin_page_input.blockSignals(False)
+        pages = self._rebuild_preview_pages()
+        if not pages:
+            self._preview_req_id = getattr(self, "_preview_req_id", 0) + 1
+            self._cancel_worker_attr("_preview_worker")
+            self._last_resolved_file_idx = -1
+            self._last_resolved_parts = []
+            self._update_preview_page_counter(pages)
+            self.chk_preview_illust_trim.setVisible(False)
+            self.btn_preview_unmerge.setVisible(False)
+            self.btn_preview_merge.setVisible(False)
+            self._hide_side_crop_controls()
+            self._set_status_label(self.lbl_preview_type, "statusMute", "표시할 페이지가 없습니다 (빈 페이지 제외)")
+            self.preview_widget.set_image(None)
+            return
+
+        pos = self._find_preview_page_pos(pages, self._cur_file_idx, self._cur_sub_idx)
+        target = pages[pos]
+        self._cur_file_idx = target["file_idx"]
+        self._cur_sub_idx = target["sub_idx"]
+        page_no = self._update_preview_page_counter(pages)
 
         fname = self._preview_files[self._cur_file_idx].name
-        self._set_status_label(self.lbl_preview_type, "statusMute", f"{fname} · 불러오는 중…")
-        self._schedule_preview_render(self._cur_file_idx, self._cur_sub_idx)
+        self._set_status_label(self.lbl_preview_type, "statusMute", f"{page_no}p · {fname} · 불러오는 중…")
+        self._schedule_preview_render(self._cur_file_idx, self._cur_sub_idx, group_sub_indices=target.get("group_sub_indices"))
 
     def _on_preview_rendered(self, req_id: int, payload: dict):
         if req_id != getattr(self, "_preview_req_id", 0):
@@ -56,6 +108,8 @@ class PreviewViewerMixin:
         base_parts = payload.get("base_parts")
         if base_parts is not None and getattr(self, "_analysis_cache_key", None) == params_key:
             self._analysis_cache[file_idx] = base_parts
+            if hasattr(self, "_resolved_page_cache"):
+                self._resolved_page_cache.pop(file_idx, None)
 
         parts = payload["resolved_parts"]
         sub_idx = payload["sub_idx"]
@@ -63,6 +117,14 @@ class PreviewViewerMixin:
         self._cur_sub_idx = sub_idx
         self._last_resolved_file_idx = file_idx
         self._last_resolved_parts = parts
+        pages = self._rebuild_preview_pages()
+        if payload.get("is_blank", False) and file_idx == 0 and pages and (pages[0]["file_idx"] != file_idx or pages[0]["sub_idx"] != sub_idx):
+            self._cur_file_idx = pages[0]["file_idx"]
+            self._cur_sub_idx = pages[0]["sub_idx"]
+            self._refresh_preview()
+            return
+        cur_page_no = self._update_preview_page_counter(pages)
+        cover_tag = " (커버)" if cur_page_no == 1 else "" 
 
         part = parts[sub_idx]
         fname = self._preview_files[file_idx].name
@@ -77,7 +139,7 @@ class PreviewViewerMixin:
         edit_qimg = payload.get("edit_qimg")
         is_blank = payload.get("is_blank", False)
 
-        if display_qimg is None or display_qimg.isNull() or is_blank:
+        if display_qimg is None or display_qimg.isNull() or (is_blank and not self._is_novel()):
             self.chk_preview_illust_trim.setVisible(False)
             self.btn_preview_unmerge.setVisible(False)
             self.btn_preview_merge.setVisible(False)
@@ -85,7 +147,7 @@ class PreviewViewerMixin:
             self.preview_widget.set_hover_only(False)
             self.preview_widget.set_cutline_enabled(False)
             self.preview_widget.set_qimage(display_qimg)
-            self._set_status_label(self.lbl_preview_type, "statusMute", f"{fname}{sub_label} · 빈 페이지")
+            self._set_status_label(self.lbl_preview_type, "statusMute", f"{cur_page_no}p · {fname}{sub_label} · 빈 페이지")
             return
 
         if not self._is_novel():
@@ -98,7 +160,7 @@ class PreviewViewerMixin:
             self.preview_widget.set_cutline_enabled(False)
             self.preview_widget.set_qimage(display_qimg)
             manga_note = part.split_note if part.split_note == "첫 장 표지 영역 자르기" else "원본 유지"
-            self._set_status_label(self.lbl_preview_type, "statusInfo", f"{fname}{sub_label} · 만화 · {manga_note}")
+            self._set_status_label(self.lbl_preview_type, "statusInfo", f"{cur_page_no}p{cover_tag} · {fname}{sub_label} · 만화 · {manga_note}")
             return
 
         if part.is_illustration:
@@ -134,7 +196,7 @@ class PreviewViewerMixin:
                 self.preview_widget.set_hover_only(True)
                 self.preview_widget.set_cutline_enabled(show_cut)
                 self.preview_widget.set_qimage(display_qimg, edit_qimg=edit_qimg)
-            self._set_status_label(self.lbl_preview_type, "statusWarn", f"{fname}{sub_label} · 삽화")
+            self._set_status_label(self.lbl_preview_type, "statusWarn", f"{cur_page_no}p{cover_tag} · {fname}{sub_label} · 삽화")
         else:
             self.chk_preview_illust_trim.setVisible(False)
             self.btn_preview_unmerge.setVisible(False)
@@ -144,15 +206,17 @@ class PreviewViewerMixin:
             show_cut = self.chk_remove_header.isChecked() and str(self.combo_header_cut.currentData()) != "off" and not part.header_cut_applied
             self.preview_widget.set_cutline_enabled(show_cut)
             self.preview_widget.set_qimage(display_qimg)
-            self._set_status_label(self.lbl_preview_type, "statusOk", f"{fname}{sub_label} · 본문 텍스트")
+            self._set_status_label(self.lbl_preview_type, "statusOk", f"{cur_page_no}p · {fname}{sub_label} · 본문 텍스트")
 
         self._sync_gallery_from_preview(file_idx, sub_idx, parts)
 
     def _on_page_spin_changed(self, val: int):
-        if 1 <= val <= len(self._preview_files):
+        pages = self._rebuild_preview_pages()
+        if 1 <= val <= len(pages):
             self._side_crop_editing = False
-            self._cur_file_idx = val - 1
-            self._cur_sub_idx = 0
+            target = pages[val - 1]
+            self._cur_file_idx = target["file_idx"]
+            self._cur_sub_idx = target["sub_idx"]
             self._refresh_preview()
 
     def _on_preview_wheel(self, direction: int):
@@ -166,27 +230,29 @@ class PreviewViewerMixin:
     def _prev_preview_page(self):
         if not self._preview_files:
             return
+        pages = self._rebuild_preview_pages()
+        if not pages:
+            return
         self._side_crop_editing = False
-        if self._cur_sub_idx > 0:
-            self._cur_sub_idx -= 1
-        elif self._cur_file_idx > 0:
-            self._cur_file_idx -= 1
-            self._cur_sub_idx = -1
+        pos = self._find_preview_page_pos(pages, self._cur_file_idx, self._cur_sub_idx)
+        if pos > 0:
+            target = pages[pos - 1]
+            self._cur_file_idx = target["file_idx"]
+            self._cur_sub_idx = target["sub_idx"]
         self._refresh_preview()
 
     def _next_preview_page(self):
         if not self._preview_files:
             return
+        pages = self._rebuild_preview_pages()
+        if not pages:
+            return
         self._side_crop_editing = False
-        if getattr(self, "_last_resolved_file_idx", -1) == self._cur_file_idx and getattr(self, "_last_resolved_parts", None):
-            cur_len = len(self._last_resolved_parts)
-        else:
-            cur_len = 1
-        if 0 <= self._cur_sub_idx and self._cur_sub_idx + 1 < cur_len:
-            self._cur_sub_idx += 1
-        elif self._cur_file_idx + 1 < len(self._preview_files):
-            self._cur_file_idx += 1
-            self._cur_sub_idx = 0
+        pos = self._find_preview_page_pos(pages, self._cur_file_idx, self._cur_sub_idx)
+        if pos + 1 < len(pages):
+            target = pages[pos + 1]
+            self._cur_file_idx = target["file_idx"]
+            self._cur_sub_idx = target["sub_idx"]
         self._refresh_preview()
 
     def _find_next_text_page(self):

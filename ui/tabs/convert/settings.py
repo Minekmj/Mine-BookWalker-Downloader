@@ -41,6 +41,9 @@ class SettingsMixin():
         self._cancel_worker_attr("_folder_mode_worker", wait_ms=3000)
         self._cancel_worker_attr("_cover_crop_worker", wait_ms=3000)
         self._analysis_cache = {}
+        self._resolved_page_cache = {}
+        self._preview_pages = []
+        self._dim_cache = {}
         self._analysis_cache_key = None
         self._last_resolved_file_idx = -1
         self._last_resolved_parts = []
@@ -137,6 +140,9 @@ class SettingsMixin():
         self._last_resolved_file_idx = -1
         self._last_resolved_parts = []
         self._analysis_cache = {}
+        self._resolved_page_cache = {}
+        self._preview_pages = []
+        self._dim_cache = {}
         self._analysis_cache_key = None
         if self._preview_files:
             if mode == "novel":

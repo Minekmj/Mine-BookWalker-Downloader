@@ -84,21 +84,40 @@ def _toc_norm_key(text: str) -> str:
     return _plain_key(norm)
 
 
-def _collect_printed_toc_titles(entries: List[Dict]) -> List[Tuple[str, str, str]]:
-    toc_titles: List[Tuple[str, str, str]] = []
+_TOC_PAGE_NUM_RE = re.compile(r"(?:\.{2,}|…+|⋯+|・{2,}|[　 \t]+)\s*([0-9０-９]{1,4})\s*$")
+
+
+def _extract_printed_page_from_toc_text(raw_text: str) -> Optional[int]:
+    norm = unicodedata.normalize("NFKC", _clean_ruby(raw_text or "")).strip()
+    if not norm:
+        return None
+    m = _TOC_PAGE_NUM_RE.search(norm)
+    if not m:
+        return None
+    try:
+        val = int(m.group(1))
+        return val if 1 <= val <= 9999 else None
+    except ValueError:
+        return None
+
+
+def _collect_printed_toc_items(entries: List[Dict]) -> List[Tuple[str, str, str, Optional[int]]]:
+    toc_items: List[Tuple[str, str, str, Optional[int]]] = []
     seen = set()
     for entry in entries:
         if entry.get("type") == "illustration":
             for raw_t in entry.get("toc_entries", []) or []:
-                clean_title = _toc_text([TextSpan(str(raw_t))])
+                raw_str = str(raw_t)
+                clean_title = _toc_text([TextSpan(raw_str)])
                 if not clean_title:
                     continue
+                printed_p = _extract_printed_page_from_toc_text(raw_str)
                 full_key = _toc_norm_key(clean_title)
                 stripped = PREFIX_STRIP_RE.sub("", clean_title).strip()
                 suffix_key = _toc_norm_key(stripped) if len(_toc_norm_key(stripped)) >= 2 else ""
                 if full_key and full_key not in seen:
                     seen.add(full_key)
-                    toc_titles.append((clean_title, full_key, suffix_key))
+                    toc_items.append((clean_title, full_key, suffix_key, printed_p))
             continue
         if entry.get("type") != "text":
             continue
@@ -112,13 +131,18 @@ def _collect_printed_toc_titles(entries: List[Dict]) -> List[Tuple[str, str, str
             clean_title = _toc_text(_copy_spans(paragraph))
             if not clean_title:
                 continue
+            printed_p = _extract_printed_page_from_toc_text(text)
             full_key = _toc_norm_key(clean_title)
             stripped = PREFIX_STRIP_RE.sub("", clean_title).strip()
             suffix_key = _toc_norm_key(stripped) if len(_toc_norm_key(stripped)) >= 2 else ""
             if full_key and full_key not in seen:
                 seen.add(full_key)
-                toc_titles.append((clean_title, full_key, suffix_key))
-    return toc_titles
+                toc_items.append((clean_title, full_key, suffix_key, printed_p))
+    return toc_items
+
+
+def _collect_printed_toc_titles(entries: List[Dict]) -> List[Tuple[str, str, str]]:
+    return [(t, fk, sk) for t, fk, sk, _ in _collect_printed_toc_items(entries)]
 
 
 def _match_printed_toc(text: str, para: OCRParagraph, para_idx: int, toc_titles: List[Tuple[str, str, str]]) -> Optional[str]:

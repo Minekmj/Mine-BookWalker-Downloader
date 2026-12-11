@@ -22,7 +22,7 @@ from core.vision.image_utils import (
 from core.vision.novel_detector import SplitPart
 from core.vision.page_pipeline import compute_base_parts, default_illust_trim_enabled, prepare_text_ocr_image, render_illustration_image, split_illustration_side_crop
 from core.config.paths import SESSION_TMP
-from ui.workers.entries import EntryMixin
+from ui.workers.entries import EntryMixin, lookup_page_override
 from ui.workers.novel import NovelMixin
 from ui.workers.options import ProcessOptions
 from ui.workers.review import ReviewMixin
@@ -146,8 +146,9 @@ class ProcessWorker(EntryMixin, NovelMixin, ReviewMixin, QThread):
                     key = f"{path.name}::{part_index}::{fp}"
                     is_illustration = part.is_illustration
                     analysis_reason = part.analysis_reason
-                    if key in overrides:
-                        is_illustration = bool(overrides[key])
+                    ov_val, ov_ok = lookup_page_override(overrides, path.name, part_index, fp)
+                    if ov_ok:
+                        is_illustration = bool(ov_val)
                         analysis_reason = "사용자 지정 삽화" if is_illustration else "사용자 지정 본문"
                     resolved_items.append((part_index, part, fp, blank, is_illustration, analysis_reason))
 
@@ -160,8 +161,9 @@ class ProcessWorker(EntryMixin, NovelMixin, ReviewMixin, QThread):
                         key = f"{path.name}::0::{fp}"
                         is_illustration = True
                         analysis_reason = "분리된 양면 삽화 자동 병합"
-                        if key in overrides:
-                            is_illustration = bool(overrides[key])
+                        ov_val2, ov_ok2 = lookup_page_override(overrides, path.name, 0, fp)
+                        if ov_ok2:
+                            is_illustration = bool(ov_val2)
                             analysis_reason = "사용자 지정 삽화" if is_illustration else "사용자 지정 본문"
                         merged_part = SplitPart(
                             source,
@@ -174,10 +176,21 @@ class ProcessWorker(EntryMixin, NovelMixin, ReviewMixin, QThread):
 
                 side_crops = self.opts.illust_side_crops or {}
                 trim_overrides = self.opts.illust_trim_overrides or {}
+                top_pct_hdr = max(6.0, float(pipeline_params.get("header_top_pct", 6.0)) + 2.0)
+
+                def _crop_top_header(im):
+                    if im is None or im.height < 20:
+                        return None
+                    h_px = max(1, min(im.height, int(round(im.height * top_pct_hdr / 100.0))))
+                    return im.crop((0, 0, im.width, h_px))
+
                 expanded_items = []
                 for part_index, part, fp, blank, is_illustration, analysis_reason in resolved_items:
+                    orig_hdr = _crop_top_header(part.image) if self.opts.mode == "novel" else None
                     key = f"{path.name}::{part_index}::{fp}"
-                    sc = side_crops.get(key)
+                    sc, sc_ok = lookup_page_override(side_crops, path.name, part_index, fp)
+                    if not sc_ok:
+                        sc = None
                     if self.opts.mode == "novel" and is_illustration and not blank and sc and len(sc) == 2 and (float(sc[0]) > 0.0 or float(sc[1]) > 0.0):
                         src_part = SplitPart(
                             part.image,
@@ -196,20 +209,21 @@ class ProcessWorker(EntryMixin, NovelMixin, ReviewMixin, QThread):
                         for sp in split_parts:
                             sp_fp = image_fingerprint(sp.image)
                             sp_blank = is_blank_image(sp.image)
-                            expanded_items.append((sp, sp_fp, sp_blank, sp.is_illustration, sp.analysis_reason))
+                            expanded_items.append((sp, sp_fp, sp_blank, sp.is_illustration, sp.analysis_reason, orig_hdr))
                     else:
-                        expanded_items.append((part, fp, blank, is_illustration, analysis_reason))
+                        expanded_items.append((part, fp, blank, is_illustration, analysis_reason, orig_hdr))
 
                 part_entries = []
-                for part_index, (part, fp, blank, is_illustration, analysis_reason) in enumerate(expanded_items):
+                for part_index, (part, fp, blank, is_illustration, analysis_reason, orig_hdr) in enumerate(expanded_items):
                     part_path = None
                     img_to_save = part.image
                     hcut_done = bool(part.header_cut_applied)
-                    if self.opts.mode == "novel" and not blank and not is_illustration:
+                    if self.opts.mode == "novel" and orig_hdr is not None:
+                        save_tmp_image(orig_hdr, run_tmp / f"header_{index:05d}_{part_index:02d}.png")
+                    if self.opts.mode == "novel" and not is_illustration:
                         img_to_save = prepare_text_ocr_image(part, pipeline_params)
                         hcut_done = True
-                    if not blank:
-                        part_path = save_tmp_image(img_to_save, run_tmp / f"part_{index:05d}_{part_index:02d}.png")
+                    part_path = save_tmp_image(img_to_save, run_tmp / f"part_{index:05d}_{part_index:02d}.png")
                     meta = SplitPart(
                         None,
                         part.split_note,
@@ -240,11 +254,46 @@ class ProcessWorker(EntryMixin, NovelMixin, ReviewMixin, QThread):
                     self.progress_stage.emit(f"1/5 이미지 분할·분석 ({completed}/{len(files)})")
                     self.progress.emit(completed, len(files))
 
-            expanded_parts = [
+            if results_by_index and all(b for _, _, _, _, b in results_by_index[0]):
+                first_non_blank_idx = next(
+                    (i for i in range(1, len(results_by_index)) if any(not b for _, _, _, _, b in results_by_index[i])),
+                    None,
+                )
+                if first_non_blank_idx is not None and (
+                    (self.opts.mode == "manga" and self.opts.cover_crop_enabled and self.opts.cover_crop_rect)
+                    or (self.opts.split_enabled and self.opts.split_skip_first)
+                ):
+                    src_fb = load_image_rgb(files[first_non_blank_idx])
+                    if self.opts.mode == "manga" and self.opts.cover_crop_enabled and self.opts.cover_crop_rect:
+                        cropped_fb = crop_normalized_rect(src_fb, self.opts.cover_crop_rect)
+                        fb_parts = [SplitPart(cropped_fb, "첫 장 표지 영역 자르기", True, "사용자 지정 표지 영역")]
+                        fb_path = save_tmp_image(cropped_fb, run_tmp / f"part_{first_non_blank_idx:05d}_00.png")
+                        fb_fp = image_fingerprint(cropped_fb)
+                        fb_blank = is_blank_image(cropped_fb)
+                        fb_meta = SplitPart(None, fb_parts[0].split_note, True, fb_parts[0].analysis_reason, image_path=fb_path, fingerprint=fb_fp, is_blank=fb_blank)
+                        results_by_index[first_non_blank_idx] = [(0, fb_meta, fb_path, fb_fp, fb_blank)]
+                    elif self.opts.split_enabled and self.opts.split_skip_first:
+                        fb_params = dict(pipeline_params)
+                        fb_params["auto_separate_disabled"] = bool((self.opts.no_auto_separate or {}).get(files[first_non_blank_idx].name, False))
+                        fb_parts = compute_base_parts(src_fb, True, self.opts.mode != "manga", fb_params)
+                        if len(fb_parts) == 1:
+                            p0 = fb_parts[0]
+                            fp0 = image_fingerprint(p0.image)
+                            b0 = is_blank_image(p0.image)
+                            ov0 = (self.opts.classification_overrides or {}).get(f"{files[first_non_blank_idx].name}::0::{fp0}")
+                            is_ill0 = bool(ov0) if ov0 is not None else p0.is_illustration
+                            img0 = prepare_text_ocr_image(p0, pipeline_params) if (self.opts.mode == "novel" and not b0 and not is_ill0) else p0.image
+                            path0 = save_tmp_image(img0, run_tmp / f"part_{first_non_blank_idx:05d}_00.png") if not b0 else None
+                            meta0 = SplitPart(None, p0.split_note, is_ill0, p0.analysis_reason, header_cut_applied=(self.opts.mode == "novel" and not b0 and not is_ill0), image_path=path0, fingerprint=fp0, is_blank=b0)
+                            results_by_index[first_non_blank_idx] = [(0, meta0, path0, fp0, b0)]
+
+            raw_expanded_parts = [
                 (path.name, part_index, meta, part_path, fp, blank)
                 for path, part_entries in zip(files, results_by_index)
                 for part_index, meta, part_path, fp, blank in part_entries
             ]
+            first_nb_pos = next((i for i, item in enumerate(raw_expanded_parts) if not item[5]), 0)
+            expanded_parts = raw_expanded_parts[first_nb_pos:]
             results_by_index.clear()
             gc.collect()
             if self.opts.mode == "novel":

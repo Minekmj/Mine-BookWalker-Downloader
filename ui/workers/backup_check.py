@@ -9,7 +9,7 @@ from core.export.exporters import load_ocr_backup
 from core.vision.image_utils import image_fingerprint, is_blank_image, list_images_in_folder, load_image_rgb
 from core.vision.novel_detector import SplitPart
 from core.vision.page_pipeline import compute_base_parts, split_illustration_side_crop
-from ui.workers.entries import build_source_config, build_source_key, filter_page_override_maps
+from ui.workers.entries import build_source_config, build_source_key, filter_page_override_maps, lookup_page_override
 
 
 _SETTING_LABELS = {
@@ -105,8 +105,9 @@ class BackupCheckWorker(QThread):
                 fp = image_fingerprint(part.image)
                 blank = is_blank_image(part.image)
                 override_key = f"{path.name}::{original_index}::{fp}"
-                if override_key in classification_overrides:
-                    part.is_illustration = bool(classification_overrides[override_key])
+                ov_v, ov_ok = lookup_page_override(classification_overrides, path.name, original_index, fp)
+                if ov_ok:
+                    part.is_illustration = bool(ov_v)
                     part.analysis_reason = "사용자 지정 삽화" if part.is_illustration else "사용자 지정 본문"
                 part.fingerprint = fp
                 part.is_blank = blank
@@ -126,7 +127,9 @@ class BackupCheckWorker(QThread):
             expanded = []
             for original_index, part, fp, blank in resolved:
                 override_key = f"{path.name}::{original_index}::{fp}"
-                side_crop = side_crops.get(override_key)
+                side_crop, sc_ok = lookup_page_override(side_crops, path.name, original_index, fp)
+                if not sc_ok:
+                    side_crop = None
                 if part.is_illustration and not blank and side_crop and len(side_crop) == 2 and (float(side_crop[0]) > 0.0 or float(side_crop[1]) > 0.0):
                     source_part = SplitPart(
                         part.image, part.split_note, True, part.analysis_reason,
@@ -162,7 +165,8 @@ class BackupCheckWorker(QThread):
 
         seen_text = set()
         filtered = []
-        for item in all_pages:
+        first_nb = next((i for i, it in enumerate(all_pages) if not it[4]), 0)
+        for item in all_pages[first_nb:]:
             _, _, part, fp, blank = item
             if part.is_illustration:
                 filtered.append(item)

@@ -10,11 +10,13 @@ from shiboken6 import isValid
 from core.config.paths import SESSION_TMP
 from core.vision.novel_detector import SplitPart
 from ui.workers.analysis_worker import PageAnalysisWorker
+from PIL import Image
 from ui.workers.preview_worker import (
     PreviewRenderWorker,
     PreviewSearchWorker,
     part_image,
     part_is_blank,
+    resolve_parts_for_file,
 )
 
 
@@ -51,9 +53,141 @@ class PreviewCacheMixin:
         cache_dir = self._preview_cache_dir(params_key)
         if not hasattr(self, "_analysis_cache") or getattr(self, "_analysis_cache_key", None) != params_key:
             self._analysis_cache = {}
+            self._resolved_page_cache = {}
+            self._preview_pages = []
             self._analysis_cache_key = params_key
             self._cleanup_preview_cache(keep_dir=cache_dir)
         return cache_dir
+
+    def _file_override_sig(self, file_idx: int) -> str:
+        fname = self._preview_files[file_idx].name
+        prefix = f"{fname}::"
+        cls_ov = sorted((k, v) for k, v in self._classification_overrides.items() if k.startswith(prefix))
+        sc_ov = sorted((k, v) for k, v in self._illust_side_crops.items() if k.startswith(prefix))
+        return repr((
+            self._is_novel(),
+            self.chk_split_large.isChecked(),
+            bool(self._illust_no_merge.get(fname, False)),
+            bool(self._no_auto_separate.get(fname, False)),
+            cls_ov,
+            sc_ov,
+        ))
+
+    def _resolved_non_blank_sub_groups(self, file_idx: int) -> Optional[List[List[int]]]:
+        analysis_cache = getattr(self, "_analysis_cache", {})
+        if file_idx not in analysis_cache:
+            return None
+        base_parts = analysis_cache[file_idx]
+        if not hasattr(self, "_resolved_page_cache"):
+            self._resolved_page_cache = {}
+        sig = self._file_override_sig(file_idx)
+        cached = self._resolved_page_cache.get(file_idx)
+        if cached is not None and cached[0] == sig:
+            return cached[1]
+        parts = resolve_parts_for_file(
+            base_parts=base_parts,
+            file_path=self._preview_files[file_idx],
+            file_idx=file_idx,
+            is_novel=self._is_novel(),
+            split_large_images=self.chk_split_large.isChecked(),
+            classification_overrides=self._classification_overrides,
+            illust_no_merge=self._illust_no_merge,
+            illust_side_crops=self._illust_side_crops,
+            side_crop_editing=False,
+            cur_file_idx=-1,
+        )
+        units: List[Dict] = []
+        origin_to_unit: Dict[str, int] = {}
+        for idx, p in enumerate(parts):
+            is_b = part_is_blank(p)
+            origin_key = str(getattr(p, "side_crop_origin_key", "") or "")
+            split_note = str(getattr(p, "split_note", "") or "")
+            is_auto_sep = (not is_b) and split_note.startswith("본문·삽화 분할")
+            if origin_key:
+                if origin_key in origin_to_unit:
+                    u = units[origin_to_unit[origin_key]]
+                    u["indices"].append(idx)
+                    u["is_blank"] = u["is_blank"] and is_b
+                    if is_auto_sep:
+                        u["is_auto_sep"] = True
+                else:
+                    origin_to_unit[origin_key] = len(units)
+                    units.append({"indices": [idx], "is_auto_sep": is_auto_sep, "is_blank": is_b})
+            else:
+                units.append({"indices": [idx], "is_auto_sep": is_auto_sep, "is_blank": is_b})
+
+        groups: List[tuple] = []
+        i_u = 0
+        while i_u < len(units):
+            u = units[i_u]
+            if u["is_auto_sep"] and i_u + 1 < len(units) and units[i_u + 1]["is_auto_sep"]:
+                groups.append((u["indices"] + units[i_u + 1]["indices"], False))
+                i_u += 2
+            else:
+                groups.append((u["indices"], bool(u["is_blank"])))
+                i_u += 1
+        self._resolved_page_cache[file_idx] = (sig, groups)
+        return groups
+
+    def _estimate_unanalyzed_page_count(self, file_idx: int) -> int:
+        if not self.chk_split.isChecked():
+            return 1
+        if file_idx == 0 and self.chk_split_skip_first.isChecked():
+            return 1
+        if not bool(self.adv.get("split_only_wide", True)):
+            return 2
+        if not hasattr(self, "_dim_cache"):
+            self._dim_cache = {}
+        fpath = self._preview_files[file_idx]
+        key = str(fpath)
+        dims = self._dim_cache.get(key)
+        if dims is None:
+            try:
+                with Image.open(fpath) as im:
+                    dims = im.size
+            except Exception:
+                dims = (0, 0)
+            self._dim_cache[key] = dims
+        w, h = dims
+        return 2 if (w > 0 and h > 0 and w > h * 1.15) else 1
+
+    def _rebuild_preview_pages(self) -> List[Dict]:
+        pages: List[Dict] = []
+        seen_non_blank = False
+        for file_idx in range(len(self._preview_files)):
+            sub_groups = self._resolved_non_blank_sub_groups(file_idx)
+            if sub_groups is not None:
+                for grp, is_blank_grp in sub_groups:
+                    if not seen_non_blank:
+                        if is_blank_grp:
+                            continue
+                        seen_non_blank = True
+                    pages.append({
+                        "page_no": len(pages) + 1,
+                        "file_idx": file_idx,
+                        "sub_idx": grp[0],
+                        "group_sub_indices": list(grp),
+                        "estimated": False,
+                    })
+            else:
+                seen_non_blank = True
+                est = self._estimate_unanalyzed_page_count(file_idx)
+                for sub_idx in range(est):
+                    pages.append({
+                        "page_no": len(pages) + 1,
+                        "file_idx": file_idx,
+                        "sub_idx": sub_idx,
+                        "group_sub_indices": [sub_idx],
+                        "estimated": True,
+                    })
+        self._preview_pages = pages
+        return pages
+
+    def _first_non_blank_file_idx(self) -> int:
+        pages = self._rebuild_preview_pages()
+        if pages:
+            return int(pages[0]["file_idx"])
+        return 0
 
     def _gallery_cache_key(self) -> str:
         return f"{self._params_key()}::{json.dumps(self._render_params(), sort_keys=True)}"
@@ -123,12 +257,13 @@ class PreviewCacheMixin:
             except RuntimeError:
                 pass
 
-    def _build_preview_snapshot(self, file_idx: int, sub_idx: int) -> Dict:
+    def _build_preview_snapshot(self, file_idx: int, sub_idx: int, group_sub_indices: Optional[List[int]] = None) -> Dict:
         params_key = self._params_key()
         cache_dir = self._ensure_analysis_cache(params_key)
         return {
             "file_idx": file_idx,
             "sub_idx": sub_idx,
+            "group_sub_indices": list(group_sub_indices) if group_sub_indices else [sub_idx],
             "file_path": self._preview_files[file_idx],
             "is_novel": self._is_novel(),
             "params_key": params_key,
@@ -147,10 +282,10 @@ class PreviewCacheMixin:
             "side_crop_editing": bool(self._side_crop_editing),
         }
 
-    def _schedule_preview_render(self, file_idx: int, sub_idx: int):
+    def _schedule_preview_render(self, file_idx: int, sub_idx: int, group_sub_indices: Optional[List[int]] = None):
         self._preview_req_id = getattr(self, "_preview_req_id", 0) + 1
         self._cancel_worker_attr("_preview_worker")
-        self._pending_preview_req = (self._preview_req_id, self._build_preview_snapshot(file_idx, sub_idx))
+        self._pending_preview_req = (self._preview_req_id, self._build_preview_snapshot(file_idx, sub_idx, group_sub_indices=group_sub_indices))
         if not hasattr(self, "_preview_render_timer"):
             self._preview_render_timer = QTimer(self)
             self._preview_render_timer.setSingleShot(True)
@@ -217,6 +352,10 @@ class PreviewCacheMixin:
             return
         if index not in self._analysis_cache:
             self._analysis_cache[index] = parts
+            if hasattr(self, "_resolved_page_cache"):
+                self._resolved_page_cache.pop(index, None)
+            if hasattr(self, "_update_preview_page_counter"):
+                self._update_preview_page_counter()
 
     def _restart_analysis(self):
         if not self._preview_files or not self._is_novel():
@@ -225,6 +364,8 @@ class PreviewCacheMixin:
         params_key = self._params_key()
         cache_dir = self._preview_cache_dir(params_key)
         self._analysis_cache = {}
+        self._resolved_page_cache = {}
+        self._preview_pages = []
         self._analysis_cache_key = params_key
         self._cleanup_preview_cache(keep_dir=cache_dir)
         worker = PageAnalysisWorker(
@@ -258,5 +399,14 @@ class PreviewCacheMixin:
             return
         already_cached = index in self._analysis_cache
         self._analysis_cache[index] = parts
+        if hasattr(self, "_resolved_page_cache"):
+            self._resolved_page_cache.pop(index, None)
+        pages = self._rebuild_preview_pages()
         if index == self._cur_file_idx and not already_cached:
             self._refresh_preview()
+        elif index == 0 and self._cur_file_idx == 0 and pages and pages[0]["file_idx"] != 0:
+            self._cur_file_idx = pages[0]["file_idx"]
+            self._cur_sub_idx = pages[0]["sub_idx"]
+            self._refresh_preview()
+        elif hasattr(self, "_update_preview_page_counter"):
+            self._update_preview_page_counter(pages)

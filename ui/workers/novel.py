@@ -1,3 +1,4 @@
+from ui.workers.entries import lookup_page_override
 from pathlib import Path
 import threading
 from typing import Dict, List
@@ -39,7 +40,7 @@ class NovelMixin():
         init_meta = [
             (page_no, bool(part.is_illustration), str(part_path or ""))
             for page_no, (_, _, part, part_path, _, blank) in enumerate(expanded_parts, start=1)
-            if not blank and part_path is not None
+            if part_path is not None
         ]
         self.pages_initialized.emit(init_meta)
         for page_no, (source_name, part_index, part, part_path, fp, blank) in enumerate(expanded_parts, start=1):
@@ -51,7 +52,7 @@ class NovelMixin():
                 source_name,
                 part_index,
                 part,
-                trim_override=trim_overrides.get(override_key),
+                trim_override=lookup_page_override(trim_overrides, source_name, part_index, fp)[0],
                 fingerprint=fp,
                 side_crop=side_crops.get(override_key),
             )
@@ -89,7 +90,7 @@ class NovelMixin():
         illust_items = []
         backup_failed_pages = {}
         for page_no, (source_name, part_index, part, part_path, fp, blank) in enumerate(expanded_parts, start=1):
-            if blank or part_path is None:
+            if part_path is None:
                 continue
             source_key = source_keys[page_no]
             in_backup = page_no in entries_map
@@ -140,7 +141,7 @@ class NovelMixin():
                     part,
                     source_key,
                     f"로컬 이미지 분석: {part.analysis_reason}",
-                    trim_override=trim_overrides.get(override_key),
+                    trim_override=lookup_page_override(trim_overrides, source_name, part_index, fp)[0],
                     raw_image=raw_img,
                     fingerprint=fp,
                     save_dir=run_tmp,
@@ -472,6 +473,17 @@ class NovelMixin():
                     return prepare_text_ocr_image(temp_part, pipeline_params)
             return raw
 
+        def header_loader(p_no: int):
+            p = path_by_page.get(p_no)
+            if p is None:
+                return None
+            hp = p.with_name(p.name.replace("part_", "header_", 1))
+            if hp.is_file():
+                return load_image_rgb(hp)
+            return None
+
+        if transcriber is not None:
+            transcriber._header_loader = header_loader
         if transcriber is not None and epub_out is not None:
             self._run_final_gemini_check(
                 transcriber,
