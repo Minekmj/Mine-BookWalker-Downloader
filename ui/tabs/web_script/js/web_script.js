@@ -2,6 +2,7 @@
   if (typeof window.__bwDlCleanup === "function") window.__bwDlCleanup();
   const STORAGE_KEY = "bw_dl_crop_v1";
   const SAVE_URL = "http://127.0.0.1:@@SERVER_PORT@@/save";
+  const OPEN_FOLDER_URL = "http://127.0.0.1:@@SERVER_PORT@@/open-folder";
   const CONFIG = {
     IDLE_MS: @@IDLE_MS@@,
     MIN_WAIT_MS: @@MIN_WAIT_MS@@,
@@ -16,15 +17,33 @@
     IMAGE_STABLE_COUNT: 2,
   };
   const DEFAULT_CROP = { top: 0, bottom: 0, left: 0, right: 0 };
+  const MODE_CROPS = {
+    horizontal: { ...DEFAULT_CROP },
+    vertical: { ...DEFAULT_CROP },
+  };
   function loadCrop() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      return raw ? JSON.parse(raw) : null;
-    } catch { return null; }
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (parsed && (parsed.horizontal || parsed.vertical)) {
+        if (parsed.horizontal) Object.assign(MODE_CROPS.horizontal, DEFAULT_CROP, parsed.horizontal);
+        if (parsed.vertical) Object.assign(MODE_CROPS.vertical, DEFAULT_CROP, parsed.vertical);
+      } else if (parsed && typeof parsed === "object") {
+        Object.assign(MODE_CROPS.horizontal, DEFAULT_CROP, parsed);
+        Object.assign(MODE_CROPS.vertical, DEFAULT_CROP, parsed);
+      }
+    } catch {}
   }
-  const CROP = { ...DEFAULT_CROP, ...(loadCrop() || {}) };
+  loadCrop();
+  const CROP = { ...DEFAULT_CROP };
   function saveCrop() {
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(CROP)); } catch {}
+    try {
+      if (cropMode === "horizontal" || cropMode === "vertical") {
+        MODE_CROPS[cropMode] = { ...CROP };
+      }
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(MODE_CROPS));
+    } catch {}
   }
   const nativeDpr = window.devicePixelRatio || 1;
   const ownDprDesc = Object.getOwnPropertyDescriptor(window, "devicePixelRatio");
@@ -92,6 +111,7 @@
     .bw-btn:hover:not(:disabled) { background: #3f3f46; }
     .bw-btn:disabled { opacity: 0.5; cursor: not-allowed; }
     .bw-btn-primary { background: #3f3f46; color: #fff; flex: 1; }
+    .bw-btn-folder { white-space: nowrap; }
     .bw-btn-auto, .bw-btn-crop { flex: 1; }
     .bw-btn-crop.active { background: #52525b; color: #fff; border-color: #71717a; }
     .bw-btn-sm { padding: 2px 7px; font-size: 11px; }
@@ -104,8 +124,22 @@
     }
     .bw-field input:disabled { opacity: .4; cursor: not-allowed; }
     .bw-crop-info { font-size: 11px; color: #a1a1aa; }
+    .bw-progress-wrap { display: flex; flex-direction: column; gap: 4px; width: 100%; }
+    .bw-progress-head {
+      display: flex; align-items: center; justify-content: space-between;
+      font-size: 11px; color: #d4d4d8; font-weight: 600;
+    }
+    .bw-progress-bar {
+      width: 100%; height: 6px; background: #09090b; border: 1px solid #3f3f46;
+      border-radius: 999px; overflow: hidden;
+    }
+    .bw-progress-fill {
+      width: 0%; height: 100%; background: #e4e4e7;
+      transition: width 0.2s ease;
+    }
+    .bw-rec-progress { margin: 2px 0; }
     #bw-crop-overlay {
-      position: fixed; z-index: 2147483646; pointer-events: none;
+      position: fixed; z-index: 2147483643; pointer-events: none;
       display: none; box-sizing: border-box;
     }
     .bw-mask { position: absolute; background: rgba(0, 0, 0, .35); pointer-events: none; }
@@ -172,7 +206,10 @@
   panel.innerHTML = `
     <div id="bw-dl-header"><span>캡처</span><button type="button" id="bw-collapse-btn" class="bw-btn bw-btn-sm">-</button></div>
     <div id="bw-dl-body">
-      <button type="button" id="bw-start-btn" class="bw-btn bw-btn-primary">시작</button>
+      <div class="bw-row">
+        <button type="button" id="bw-start-btn" class="bw-btn bw-btn-primary">시작</button>
+        <button type="button" id="bw-open-folder-btn" class="bw-btn bw-btn-folder">폴더 열기</button>
+      </div>
       <div class="bw-row">
         <button type="button" id="bw-crop-toggle-btn" class="bw-btn bw-btn-crop active">커트라인</button>
         <button type="button" id="bw-crop-autofit-btn" class="bw-btn bw-btn-auto">여백 맞춤</button>
@@ -185,6 +222,10 @@
         <div class="bw-field"><label>우</label><input type="number" id="bw-crop-right" min="0" max="47.5" step="0.1"></div>
       </div>
       <div id="bw-crop-info" class="bw-crop-info"></div>
+      <div class="bw-progress-wrap">
+        <div class="bw-progress-head"><span>진행도</span><span id="bw-progress-text">- / -</span></div>
+        <div class="bw-progress-bar"><div id="bw-progress-fill" class="bw-progress-fill"></div></div>
+      </div>
       <div id="bw-status" class="bw-status">대기</div>
     </div>
   `;
@@ -214,10 +255,15 @@
   recOverlay.innerHTML = `
     <div id="bw-rec-box">
       <div id="bw-rec-status">0장</div>
+      <div class="bw-progress-wrap bw-rec-progress">
+        <div class="bw-progress-head"><span id="bw-rec-page-text">- / -</span><span id="bw-rec-pct-text">0%</span></div>
+        <div class="bw-progress-bar"><div id="bw-rec-progress-fill" class="bw-progress-fill"></div></div>
+      </div>
       <div id="bw-rec-warn">창을 끄거나 브라우저 화면 크기를<br>바꾸지 말고 그대로 켜두세요.</div>
       <div class="bw-rec-actions">
         <button type="button" id="bw-force-capture-btn" class="bw-rec-btn">강제 촬영</button>
         <button type="button" id="bw-force-move-btn" class="bw-rec-btn">강제 움직이기</button>
+        <button type="button" id="bw-rec-open-folder-btn" class="bw-rec-btn">폴더 열기</button>
         <button type="button" id="bw-stop-btn" class="bw-rec-btn">중지하기</button>
       </div>
     </div>
@@ -226,11 +272,18 @@
   const $ = (id) => document.getElementById(id);
   const statusEl = $("bw-status");
   const startBtn = $("bw-start-btn");
+  const openFolderBtn = $("bw-open-folder-btn");
+  const recOpenFolderBtn = $("bw-rec-open-folder-btn");
   const stopBtn = $("bw-stop-btn");
   const forceCaptureBtn = $("bw-force-capture-btn");
   const forceMoveBtn = $("bw-force-move-btn");
   const recBox = $("bw-rec-box");
   const recStatusEl = $("bw-rec-status");
+  const progressTextEl = $("bw-progress-text");
+  const progressFillEl = $("bw-progress-fill");
+  const recPageTextEl = $("bw-rec-page-text");
+  const recPctTextEl = $("bw-rec-pct-text");
+  const recProgressFillEl = $("bw-rec-progress-fill");
   const collapseBtn = $("bw-collapse-btn");
   const bodyEl = $("bw-dl-body");
   const cropToggleBtn = $("bw-crop-toggle-btn");
@@ -243,6 +296,35 @@
     left: $("bw-crop-left"),
     right: $("bw-crop-right"),
   };
+  function getPageCounter() {
+    const el = document.getElementById("pageSliderCounter");
+    if (!el) return null;
+    const text = (el.textContent || "").trim();
+    const match = text.match(/(\d+)\s*\/\s*(\d+)/);
+    if (!match) return null;
+    const current = parseInt(match[1], 10);
+    const total = parseInt(match[2], 10);
+    if (!Number.isFinite(current) || !Number.isFinite(total) || total <= 0) return null;
+    return { current, total, raw: `${current}/${total}` };
+  }
+  function updateProgressUI() {
+    const counter = getPageCounter();
+    if (!counter) {
+      progressTextEl.textContent = "- / -";
+      progressFillEl.style.width = "0%";
+      recPageTextEl.textContent = "- / -";
+      recPctTextEl.textContent = "0%";
+      recProgressFillEl.style.width = "0%";
+      return;
+    }
+    const pct = Math.max(0, Math.min(100, (counter.current / counter.total) * 100));
+    const pctLabel = `${Math.round(pct * 10) / 10}%`;
+    progressTextEl.textContent = `${counter.current} / ${counter.total} (${pctLabel})`;
+    progressFillEl.style.width = `${pct}%`;
+    recPageTextEl.textContent = `${counter.current} / ${counter.total}`;
+    recPctTextEl.textContent = pctLabel;
+    recProgressFillEl.style.width = `${pct}%`;
+  }
   function isRecButtonTarget(target) {
     return !!(target && recBox && recBox.contains(target) && target.closest("button"));
   }
@@ -280,17 +362,22 @@
     }
   }
   function applyCropMode(force = false) {
+    if (isRunning && !force) return;
     const nextMode = getCropMode();
     if (!force && nextMode === cropMode) return;
+    if (cropMode === "horizontal" || cropMode === "vertical") {
+      MODE_CROPS[cropMode] = { ...CROP };
+    }
     cropMode = nextMode;
+    const saved = MODE_CROPS[cropMode] || DEFAULT_CROP;
     if (cropMode === "horizontal") {
-      const value = round1((Number(CROP.left || 0) + Number(CROP.right || 0)) / 2);
+      const value = round1((Number(saved.left || 0) + Number(saved.right || 0)) / 2);
       CROP.top = 0;
       CROP.bottom = 0;
       CROP.left = value;
       CROP.right = value;
     } else {
-      const value = round1((Number(CROP.top || 0) + Number(CROP.bottom || 0)) / 2);
+      const value = round1((Number(saved.top || 0) + Number(saved.bottom || 0)) / 2);
       CROP.left = 0;
       CROP.right = 0;
       CROP.top = value;
@@ -332,7 +419,7 @@
   }
   for (const edge of ["top", "bottom", "left", "right"]) {
     cropInputs[edge].addEventListener("input", () => {
-      if (cropInputs[edge].disabled) return;
+      if (cropInputs[edge].disabled || isRunning) return;
       setSymmetricCrop(edge, cropInputs[edge].value);
       saveCrop();
       syncInputsFromState();
@@ -340,11 +427,27 @@
     });
   }
   cropResetBtn.onclick = () => {
+    if (isRunning) return;
     Object.assign(CROP, DEFAULT_CROP);
     saveCrop();
     syncInputsFromState();
     updateCropVisuals();
   };
+  async function openDownloadFolder() {
+    try {
+      const res = await fetch(OPEN_FOLDER_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: document.title || "untitled" }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setStatus("다운로드 폴더 열림");
+    } catch (err) {
+      setStatus(`폴더 열기 실패: ${err.message}`);
+    }
+  }
+  openFolderBtn.onclick = openDownloadFolder;
+  recOpenFolderBtn.onclick = openDownloadFolder;
   function getVisibleCanvases() {
     const list = [];
     for (const canvas of document.querySelectorAll("canvas")) {
@@ -369,6 +472,34 @@
       bottom = Math.max(bottom, r.bottom);
     }
     return { left, top, right, bottom, width: right - left, height: bottom - top };
+  }
+  function findScrollableContainer(canvases) {
+    const checked = new Set();
+    for (const canvas of canvases) {
+      let el = canvas.parentElement;
+      while (el && el !== document.body && el !== document.documentElement) {
+        if (!checked.has(el)) {
+          checked.add(el);
+          const style = getComputedStyle(el);
+          if ((style.overflowY === "auto" || style.overflowY === "scroll") && el.scrollHeight > el.clientHeight + 4) {
+            return el;
+          }
+        }
+        el = el.parentElement;
+      }
+    }
+    const docEl = document.scrollingElement || document.documentElement;
+    if (docEl && docEl.scrollHeight > docEl.clientHeight + 4) {
+      const style = getComputedStyle(docEl);
+      if (style.overflowY !== "hidden") return docEl;
+    }
+    return null;
+  }
+  function isScrollablePage(canvases) {
+    if (!canvases.length) return false;
+    if (findScrollableContainer(canvases)) return true;
+    const union = getCanvasesUnionRect();
+    return !!(union && union.height > window.innerHeight + 8);
   }
   function detectMarginsOnSingleCanvas(canvas) {
     const w = canvas.width, h = canvas.height;
@@ -479,7 +610,9 @@
     statusEl.textContent = `여백 맞춤: ${CROP.top} / ${CROP.bottom} / ${CROP.left} / ${CROP.right}`;
     return true;
   }
-  cropAutoFitBtn.onclick = () => autoFitCrop(false);
+  cropAutoFitBtn.onclick = () => {
+    if (!isRunning) autoFitCrop(false);
+  };
   function updateCropVisuals() {
     if (!showCutLines) return;
     const { top: topPct, bottom: bottomPct, left: leftPct, right: rightPct } = CROP;
@@ -512,12 +645,22 @@
   }
   let lastRectKey = "";
   let lastCanvasDimKey = "";
+  let lastCounterKey = "";
   function syncOverlayLoop() {
-    applyCropMode();
-    if (!showCutLines && didAutoFitOnStart) return;
+    if (!isRunning) applyCropMode();
+    const counter = getPageCounter();
+    const counterKey = counter ? counter.raw : "";
+    if (counterKey !== lastCounterKey) {
+      lastCounterKey = counterKey;
+      updateProgressUI();
+    }
+    if (!showCutLines && didAutoFitOnStart) {
+      rafId = requestAnimationFrame(syncOverlayLoop);
+      return;
+    }
     const union = getCanvasesUnionRect();
     const canvases = getVisibleCanvases();
-    if (!didAutoFitOnStart && CONFIG.AUTO_FIT_ON_START && Date.now() >= readyAt && union && union.width > 0) {
+    if (!isRunning && !didAutoFitOnStart && CONFIG.AUTO_FIT_ON_START && Date.now() >= readyAt && union && union.width > 0) {
       if (autoFitCrop(true)) didAutoFitOnStart = true;
     }
     if (canvases.length) {
@@ -625,6 +768,7 @@
   window.addEventListener("resize", () => applyCropMode());
   applyCropMode(true);
   syncInputsFromState();
+  updateProgressUI();
   setShowCutLines(true);
   const sleep = (ms) => new Promise((resolve) => {
     sleepResolve = resolve;
@@ -699,6 +843,110 @@
     }
     return out;
   }
+  function getContainerViewportRect(scrollContainer) {
+    if (scrollContainer === document.documentElement || scrollContainer === document.body || scrollContainer === document.scrollingElement) {
+      return { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight, width: window.innerWidth, height: window.innerHeight };
+    }
+    return scrollContainer.getBoundingClientRect();
+  }
+  function captureViewportSlice(canvases, vpRect, topCssOffset = 0) {
+    const slices = [];
+    for (const c of canvases) {
+      const r = c.getBoundingClientRect();
+      const ix1 = Math.max(r.left, vpRect.left);
+      const ix2 = Math.min(r.right, vpRect.right);
+      const iy1 = Math.max(r.top, vpRect.top + topCssOffset);
+      const iy2 = Math.min(r.bottom, vpRect.bottom);
+      if (ix2 - ix1 < 5 || iy2 - iy1 < 5) continue;
+      const scaleX = c.width / r.width;
+      const scaleY = c.height / r.height;
+      const sx = Math.max(0, Math.round((ix1 - r.left) * scaleX));
+      const sy = Math.max(0, Math.round((iy1 - r.top) * scaleY));
+      const sw = Math.min(c.width - sx, Math.round((ix2 - ix1) * scaleX));
+      const sh = Math.min(c.height - sy, Math.round((iy2 - iy1) * scaleY));
+      if (sw >= 5 && sh >= 5) {
+        slices.push(extractSubCanvas(c, sx, sy, sw, sh));
+      }
+    }
+    return slices;
+  }
+  function stitchVerticalCanvases(parts) {
+    if (!parts.length) return null;
+    if (parts.length === 1) return parts[0];
+    const maxW = Math.max(...parts.map((p) => p.width));
+    const totalH = parts.reduce((sum, p) => sum + p.height, 0);
+    const out = document.createElement("canvas");
+    out.width = maxW;
+    out.height = totalH;
+    const ctx = out.getContext("2d");
+    ctx.imageSmoothingEnabled = false;
+    let y = 0;
+    for (const part of parts) {
+      const x = Math.round((maxW - part.width) / 2);
+      ctx.drawImage(part, x, y);
+      y += part.height;
+    }
+    return out;
+  }
+  async function captureScrollablePage(rawCanvases, forced) {
+    const scrollContainer = findScrollableContainer(rawCanvases);
+    if (!scrollContainer) {
+      return rawCanvases;
+    }
+    const prevTop = scrollContainer.scrollTop;
+    scrollContainer.scrollTop = 0;
+    await sleep(250);
+    await waitForNetworkIdle();
+    const initialCanvases = getVisibleCanvases();
+    const maxTop = Math.max(0, scrollContainer.scrollHeight - scrollContainer.clientHeight);
+    if (maxTop <= 4) {
+      return initialCanvases.length ? initialCanvases : rawCanvases;
+    }
+    const singleFullCanvas =
+      initialCanvases.length === 1 &&
+      initialCanvases[0].getBoundingClientRect().height >= scrollContainer.scrollHeight - 24;
+    if (singleFullCanvas) {
+      const step = Math.max(120, Math.floor(scrollContainer.clientHeight * 0.85));
+      for (let pos = step; pos <= maxTop && isRunning; pos += step) {
+        scrollContainer.scrollTop = Math.min(pos, maxTop);
+        await sleep(200);
+        await waitForNetworkIdle();
+      }
+      scrollContainer.scrollTop = maxTop;
+      await sleep(200);
+      await waitForNetworkIdle();
+      const finalCanvases = getVisibleCanvases();
+      scrollContainer.scrollTop = prevTop;
+      return finalCanvases.length ? finalCanvases : initialCanvases;
+    }
+    const parts = [];
+    const vpRect = getContainerViewportRect(scrollContainer);
+    const step = Math.max(120, Math.floor(scrollContainer.clientHeight * 0.85));
+    let capturedBottomCss = 0;
+    let pos = 0;
+    while (isRunning) {
+      scrollContainer.scrollTop = pos;
+      await sleep(220);
+      await waitForNetworkIdle();
+      const curTop = scrollContainer.scrollTop;
+      const curCanvases = getVisibleCanvases();
+      if (curCanvases.length) {
+        const overlapCss = Math.max(0, capturedBottomCss - curTop);
+        const slices = captureViewportSlice(curCanvases, vpRect, overlapCss);
+        for (const s of slices) {
+          if (forced || !isBlankCanvas(s)) parts.push(s);
+        }
+        capturedBottomCss = Math.max(capturedBottomCss, curTop + vpRect.height);
+      }
+      if (curTop >= maxTop - 2) break;
+      const nextPos = Math.min(maxTop, curTop + step);
+      if (nextPos <= curTop) break;
+      pos = nextPos;
+    }
+    scrollContainer.scrollTop = 0;
+    const stitched = stitchVerticalCanvases(parts);
+    return stitched ? [stitched] : initialCanvases;
+  }
   function isBlankCanvas(canvas) {
     const probe = document.createElement("canvas");
     probe.width = 32;
@@ -727,15 +975,18 @@
     }
     return signatures.join("|");
   }
-  async function waitForCanvasChange(previousSignature) {
+  async function waitForPageAdvance(previousSignature, previousCounter) {
     const start = Date.now();
     let candidate = null;
     let stableCount = 0;
     while (isRunning && !forceCaptureRequested && !forceMoveRequested && Date.now() - start < CONFIG.MOVE_WAIT_MS) {
       await waitForNetworkIdle();
       if (!isRunning || forceCaptureRequested || forceMoveRequested) return null;
+      if (isEndOfBook()) return null;
+      const currentCounter = getPageCounter();
+      const counterChanged = !!(previousCounter && currentCounter && currentCounter.current !== previousCounter.current);
       const current = await getCanvasSignature();
-      if (current && current !== previousSignature) {
+      if (current && (counterChanged || current !== previousSignature)) {
         if (current === candidate) stableCount++;
         else {
           candidate = current;
@@ -790,6 +1041,7 @@
   function setStatus(msg) {
     statusEl.textContent = msg;
     recStatusEl.textContent = msg;
+    updateProgressUI();
   }
   forceCaptureBtn.onclick = () => {
     if (!isRunning) return;
@@ -812,11 +1064,13 @@
     forceCaptureRequested = false;
     forceMoveRequested = false;
     startBtn.disabled = true;
+    panel.style.display = "none";
     overlay.classList.add("locked");
     recOverlay.style.display = "flex";
     pageNum = CONFIG.START_PAGE;
     let screenIndex = 1;
     let previousSignature = null;
+    let previousCounter = null;
     let emptyWaitStart = null;
     try {
       while (isRunning) {
@@ -824,6 +1078,7 @@
           forceMoveRequested = false;
           emptyWaitStart = null;
           setStatus(`강제 이동 중 (${pageNum - 1}장)`);
+          previousCounter = getPageCounter();
           lastNetworkTime = Date.now();
           clickLeftCenter();
           await sleep(CONFIG.AFTER_CLICK_MS);
@@ -840,36 +1095,40 @@
         if (!forceCaptureRequested && !currentSignature) {
           if (emptyWaitStart === null) emptyWaitStart = Date.now();
           if (Date.now() - emptyWaitStart >= CONFIG.MOVE_WAIT_MS) {
-            emptyWaitStart = null;
-            setStatus(`로딩 지연 - 다시 이동 (${pageNum - 1}장)`);
-            lastNetworkTime = Date.now();
-            clickLeftCenter();
-            await sleep(CONFIG.AFTER_CLICK_MS);
-            screenIndex++;
+            setStatus(`로딩 지연 - 자동 강제 이동 (${pageNum - 1}장)`);
+            forceMoveRequested = true;
             continue;
           }
           await sleep(CONFIG.POLL_INTERVAL_MS);
           continue;
         }
         emptyWaitStart = null;
-        if (!forceCaptureRequested && previousSignature !== null && currentSignature === previousSignature) {
+        const currentCounter = getPageCounter();
+        const sameCounter = !!(previousCounter && currentCounter && previousCounter.current === currentCounter.current);
+        if (!forceCaptureRequested && previousSignature !== null && (currentSignature === previousSignature || sameCounter)) {
           setStatus(`화면 움직임 대기 중 (${pageNum - 1}장)`);
-          currentSignature = await waitForCanvasChange(previousSignature);
-          if (!isRunning) break;
+          currentSignature = await waitForPageAdvance(previousSignature, previousCounter);
+          if (!isRunning || isEndOfBook()) break;
           if (forceMoveRequested) continue;
           if (!forceCaptureRequested && !currentSignature) {
-            setStatus(`10초 이상 움직임 없음 - 다시 이동 (${pageNum - 1}장)`);
-            lastNetworkTime = Date.now();
-            clickLeftCenter();
-            await sleep(CONFIG.AFTER_CLICK_MS);
-            screenIndex++;
+            if (previousCounter && previousCounter.current >= previousCounter.total) {
+              break;
+            }
+            setStatus(`움직임 없음 - 자동 강제 이동 (${pageNum - 1}장)`);
+            forceMoveRequested = true;
             continue;
           }
         }
         const forced = forceCaptureRequested;
         forceCaptureRequested = false;
         const rawCanvases = getVisibleCanvases();
-        const targetCanvases = buildTargetCanvases(rawCanvases);
+        let targetCanvases;
+        if (isScrollablePage(rawCanvases)) {
+          setStatus(`긴 페이지 전체 스캔 중 (${pageNum - 1}장)`);
+          targetCanvases = await captureScrollablePage(rawCanvases, forced);
+        } else {
+          targetCanvases = buildTargetCanvases(rawCanvases);
+        }
         for (const canvas of targetCanvases) {
           if (!isRunning) break;
           if (!forced && isBlankCanvas(canvas)) continue;
@@ -879,16 +1138,28 @@
           pageNum++;
         }
         previousSignature = currentSignature || await getCanvasSignature();
+        previousCounter = getPageCounter();
         screenIndex++;
-        setStatus(`이동 중 (${pageNum - 1}장)`);
-        lastNetworkTime = Date.now();
-        clickLeftCenter();
-        await sleep(CONFIG.AFTER_CLICK_MS);
+        if (previousCounter && previousCounter.current >= previousCounter.total) {
+          setStatus(`마지막 페이지 저장 완료 (${pageNum - 1}장)`);
+          lastNetworkTime = Date.now();
+          clickLeftCenter();
+          await sleep(CONFIG.AFTER_CLICK_MS + 400);
+          if (isEndOfBook()) break;
+          const afterCounter = getPageCounter();
+          if (afterCounter && afterCounter.current >= afterCounter.total) break;
+        } else {
+          setStatus(`이동 중 (${pageNum - 1}장)`);
+          lastNetworkTime = Date.now();
+          clickLeftCenter();
+          await sleep(CONFIG.AFTER_CLICK_MS);
+        }
       }
       window.__bwDlCleanup();
     } catch (err) {
       isRunning = false;
       startBtn.disabled = false;
+      panel.style.display = "block";
       overlay.classList.remove("locked");
       recOverlay.style.display = "none";
       setStatus(`오류: ${err.message}`);

@@ -42,6 +42,7 @@ _STATUS_COLORS = {
     "대기": "#8e92a4",
     "진행중": "#60a5fa",
     "재시도 대기": "#facc15",
+    "건너뜀": "#8e92a4",
     "에러": "#fb923c",
     "실패": "#f87171",
 }
@@ -920,6 +921,16 @@ class _PageCardWidget(QFrame):
                     l for l in self._visible_logs
                     if not any(tok in l for tok in ("요청 오류", "오류", "503", "504", "429", "UNAVAILABLE", "DEADLINE_EXCEEDED"))
                 ]
+            elif status == "건너뜀":
+                self.retry_queued = False
+                self._visible_logs = [
+                    l for l in self._visible_logs
+                    if not any(tok in l for tok in ("요청 오류", "오류", "503", "504", "429", "UNAVAILABLE", "DEADLINE_EXCEEDED"))
+                ]
+                color = _STATUS_COLORS.get(status, "#8e92a4")
+                self.lbl_status.setText(status)
+                self.lbl_status.setStyleSheet(f"color:{color}; font-weight:600; font-size:12px;")
+                self.lbl_status.setVisible(True)
             else:
                 color = _STATUS_COLORS.get(status, "#e4e6eb")
                 self.lbl_status.setText(status)

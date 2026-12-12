@@ -62,7 +62,7 @@ class OcrAnomaliesMixin:
             cur_page_temp = float(ocr_used_temps.get(page_no, self.opts.gemini_temperature))
             if self.opts.gemini_z_retry and page_no not in failed_pages:
                 retry_start_temp = min(1.5, cur_page_temp + float(self.opts.gemini_temp_step))
-                result_map, _ = transcriber.transcribe_batch_resilient([(page_no, target_img)], cancelled_fn=lambda: self._cancelled, log_cb=self._log_and_track, start_temp=retry_start_temp, max_attempts=1)
+                result_map, _ = transcriber.transcribe_batch_resilient([(page_no, target_img)], cancelled_fn=lambda: self._cancelled, log_cb=self.log.emit, start_temp=retry_start_temp, max_attempts=1)
                 self._emit_token_usage(transcriber)
                 retry_result = result_map.get(page_no)
                 if retry_result and retry_result.paragraphs:
@@ -96,7 +96,7 @@ class OcrAnomaliesMixin:
                 if action == "retry_gemini":
                     retry_temp = float(decision.get("temperature", cur_page_temp))
                     retry_model = decision.get("model") or cur_model
-                    result_map, retry_failures = transcriber.transcribe_batch_resilient([(page_no, target_img)], cancelled_fn=lambda: self._cancelled, log_cb=self._log_and_track, start_temp=retry_temp, model_override=retry_model, max_attempts=1)
+                    result_map, retry_failures = transcriber.transcribe_batch_resilient([(page_no, target_img)], cancelled_fn=lambda: self._cancelled, log_cb=self.log.emit, start_temp=retry_temp, model_override=retry_model, max_attempts=1)
                     self._emit_token_usage(transcriber)
                     result = result_map.get(page_no)
                     if result and result.paragraphs:
@@ -145,7 +145,7 @@ class OcrAnomaliesMixin:
                     break
                 elif action == "skip":
                     entries_map.pop(page_no, None)
-                    self.page_status.emit(page_no, "실패", "사용자 건너뛰기", "")
+                    self.page_status.emit(page_no, "건너뜀", "사용자 건너뛰기", "")
                     break
                 elif decision.get("edited_text") is not None and not is_bulk_replay:
                     paragraphs = self._editable_text_to_paragraphs(decision["edited_text"])

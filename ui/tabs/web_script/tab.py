@@ -2,7 +2,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import base64
 import json
+import os
+import platform
 import re
+import subprocess
 import threading
 from PySide6.QtCore import Signal
 from PySide6.QtGui import QFont
@@ -14,6 +17,16 @@ from ui.tabs.web_script.template import render_web_script
 def _sanitize_name(name: str) -> str:
     cleaned = re.sub(r'[\\/:*?"<>|]+', "_", (name or "").strip())
     return cleaned.strip(". ") or "untitled"
+
+
+def _open_folder_in_explorer(folder_path: Path) -> None:
+    system = platform.system()
+    if system == "Windows":
+        os.startfile(str(folder_path))
+    elif system == "Darwin":
+        subprocess.Popen(["open", str(folder_path)])
+    else:
+        subprocess.Popen(["xdg-open", str(folder_path)])
 
 
 class WebScriptTab(QWidget):
@@ -33,14 +46,14 @@ class WebScriptTab(QWidget):
         dpr_index = self.combo_dpr.findData(int(initial_settings.get("web_dpr_scale", 3)))
         if dpr_index >= 0:
             self.combo_dpr.setCurrentIndex(dpr_index)
-        
+
         self.spin_idle = QSpinBox()
-        self.spin_idle.setRange(50, 10000)
+        self.spin_idle.setRange(5, 10000)
         self.spin_idle.setSingleStep(50)
         self.spin_idle.setValue(int(initial_settings.get("web_idle_ms", 2000)))
         self.spin_idle.setSuffix(" ms")
         self.spin_min_wait = QSpinBox()
-        self.spin_min_wait.setRange(50, 5000)
+        self.spin_min_wait.setRange(5, 5000)
         self.spin_min_wait.setSingleStep(50)
         self.spin_min_wait.setValue(int(initial_settings.get("web_min_wait_ms", 600)))
         self.spin_min_wait.setSuffix(" ms")
@@ -92,7 +105,12 @@ class WebScriptTab(QWidget):
         self.settingsChanged.emit()
 
     def collect_settings(self):
-        return {"web_dpr_scale": int(self.combo_dpr.currentData()), "web_idle_ms": self.spin_idle.value(), "web_min_wait_ms": self.spin_min_wait.value(), "web_start_page": self.spin_start_page.value()}
+        return {
+            "web_dpr_scale": int(self.combo_dpr.currentData()),
+            "web_idle_ms": self.spin_idle.value(),
+            "web_min_wait_ms": self.spin_min_wait.value(),
+            "web_start_page": self.spin_start_page.value(),
+        }
 
     def _start_save_server(self) -> int:
         base_dir = Path(OUT_IMG)
@@ -110,6 +128,26 @@ class WebScriptTab(QWidget):
                 self.end_headers()
 
             def do_POST(self):
+                if self.path == "/open-folder":
+                    try:
+                        length = int(self.headers.get("Content-Length", "0"))
+                        raw_body = self.rfile.read(length).decode("utf-8") if length > 0 else "{}"
+                        payload = json.loads(raw_body or "{}")
+                        title = _sanitize_name(payload.get("title", ""))
+                        out_dir = base_dir / title
+                        out_dir.mkdir(parents=True, exist_ok=True)
+                        _open_folder_in_explorer(out_dir)
+                        self.send_response(200)
+                        self._send_cors()
+                        self.end_headers()
+                        self.wfile.write(b"ok")
+                    except Exception as e:
+                        self.send_response(500)
+                        self._send_cors()
+                        self.end_headers()
+                        self.wfile.write(str(e).encode("utf-8"))
+                    return
+
                 if self.path != "/save":
                     self.send_response(404)
                     self._send_cors()
@@ -142,7 +180,13 @@ class WebScriptTab(QWidget):
         return server.server_address[1]
 
     def _regenerate_script(self):
-        code = render_web_script(dpr=self.combo_dpr.currentData() - 2, idle_ms=self.spin_idle.value(), min_wait_ms=self.spin_min_wait.value(), start_page=self.spin_start_page.value(), port=self._server_port)
+        code = render_web_script(
+            dpr=self.combo_dpr.currentData() - 2,
+            idle_ms=self.spin_idle.value(),
+            min_wait_ms=self.spin_min_wait.value(),
+            start_page=self.spin_start_page.value(),
+            port=self._server_port,
+        )
         self.script_edit.setPlainText(code)
 
     def _copy_to_clipboard(self):
@@ -150,4 +194,8 @@ class WebScriptTab(QWidget):
         if not text:
             return
         QApplication.clipboard().setText(text)
-        QMessageBox.information(self, "복사 완료", "자바스크립트 코드가 클립보드에 복사되었습니다.\n\n원하는 작품의 뷰어 창에서 시작할 페이지로 이동한 뒤 F12(개발자 도구)를 열고 Console 탭에 붙여넣고(Ctrl+V) 엔터.\n(※ 만약 붙여넣기가 막히면 콘솔 창에 'allow pasting'을 입력 후 엔터.)")
+        QMessageBox.information(
+            self,
+            "복사 완료",
+            "자바스크립트 코드가 클립보드에 복사되었습니다.\n\n원하는 작품의 뷰어 창에서 시작할 페이지로 이동한 뒤 F12(개발자 도구)를 열고 Console 탭에 붙여넣고(Ctrl+V) 엔터.\n(※ 만약 붙여넣기가 막히면 콘솔 창에 'allow pasting'을 입력 후 엔터.)",
+        )

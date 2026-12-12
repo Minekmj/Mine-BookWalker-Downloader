@@ -374,10 +374,12 @@ class NovelMixin():
                     self.progress_stage.emit(f"2/5 줄 수 불일치 개별 재OCR (0/{len(mismatch_targets)})")
                     self.progress.emit(0, len(mismatch_targets))
                     mm_done = 0
+                    mm_handled = set()
                     def _save_mm(mm_res):
                         nonlocal mm_done
                         with lock:
                             for p_no_m, res_m in mm_res.items():
+                                mm_handled.add(p_no_m)
                                 exp_c, old_c = mismatch_expected.get(p_no_m, (0, 0))
                                 new_c = len([pr for pr in res_m.paragraphs if pr.plain_text.strip()])
                                 mm_done += 1
@@ -385,6 +387,7 @@ class NovelMixin():
                                 old_diff = abs(old_c - exp_c)
                                 if exp_c > 0 and (new_c == old_c or new_diff >= old_diff):
                                     self.log.emit(f"[줄 수 불일치 재OCR 미반영] p{p_no_m}: 타겟 {exp_c}줄 / 재OCR {new_c}줄 (기존 {old_c}줄 유지)")
+                                    self.page_status.emit(p_no_m, "성공", f"줄 수 재OCR 미반영 · 기존 {old_c}줄 유지", "")
                                 else:
                                     source_name, part_index, part, source_key, _, fp = text_meta[p_no_m]
                                     if res_m.ink_ratio >= 0:
@@ -403,11 +406,15 @@ class NovelMixin():
                     try:
                         transcriber.transcribe_pages_parallel(
                             mismatch_targets, batch_size=mm_bs, max_concurrent=self.opts.gemini_max_concurrent,
-                            on_batch_done=_save_mm, log_cb=self._log_and_track, cancelled_fn=lambda: self._cancelled,
+                            on_batch_done=_save_mm, log_cb=self.log.emit, cancelled_fn=lambda: self._cancelled,
                             skip_on_empty=True,
                         )
                     except InterruptedError:
                         return
+                    for p_no_m, _ in mismatch_targets:
+                        if p_no_m not in mm_handled and not self._cancelled:
+                            self.log.emit(f"[줄 수 불일치 재OCR 미반영] p{p_no_m}: 재OCR 실패로 기존 결과 유지")
+                            self.page_status.emit(p_no_m, "성공", "줄 수 재OCR 실패 · 기존 OCR 유지", "")
             ocr_usage = transcriber.get_token_usage()
             self._emit_token_usage(transcriber)
             self.log.emit(f"OCR 토큰 사용량 · 입력 {ocr_usage['input_tokens']:,} / 출력 {ocr_usage['output_tokens']:,} (합계 {ocr_usage['total_tokens']:,})")
