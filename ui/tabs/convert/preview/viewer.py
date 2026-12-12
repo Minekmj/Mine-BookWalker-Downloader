@@ -65,6 +65,7 @@ class PreviewViewerMixin:
             self.btn_preview_merge.setVisible(False)
             self._hide_side_crop_controls()
             self._set_status_label(self.lbl_preview_type, "statusMute", "폴더를 선택하세요")
+            self.preview_widget.set_part_rects([], -1)
             self.preview_widget.set_image(None)
             return
 
@@ -80,13 +81,16 @@ class PreviewViewerMixin:
             self.btn_preview_merge.setVisible(False)
             self._hide_side_crop_controls()
             self._set_status_label(self.lbl_preview_type, "statusMute", "표시할 페이지가 없습니다 (빈 페이지 제외)")
+            self.preview_widget.set_part_rects([], -1)
             self.preview_widget.set_image(None)
             return
 
         pos = self._find_preview_page_pos(pages, self._cur_file_idx, self._cur_sub_idx)
         target = pages[pos]
         self._cur_file_idx = target["file_idx"]
-        self._cur_sub_idx = target["sub_idx"]
+        grp = target.get("group_sub_indices") or [target["sub_idx"]]
+        if self._cur_sub_idx not in grp:
+            self._cur_sub_idx = target["sub_idx"]
         page_no = self._update_preview_page_counter(pages)
 
         fname = self._preview_files[self._cur_file_idx].name
@@ -129,6 +133,13 @@ class PreviewViewerMixin:
         part = parts[sub_idx]
         fname = self._preview_files[file_idx].name
         sub_label = f" [{sub_idx + 1}/{len(parts)}]" if len(parts) > 1 else ""
+        group_sub_indices = payload.get("group_sub_indices") or [sub_idx]
+        part_rects = payload.get("part_rects") or []
+        if len(group_sub_indices) > 1 and sub_idx in group_sub_indices:
+            pos_in_grp = group_sub_indices.index(sub_idx) + 1
+            page_disp = f"{cur_page_no}-{pos_in_grp}p"
+        else:
+            page_disp = f"{cur_page_no}p"
 
         self.chk_preview_illustration.blockSignals(True)
         self.chk_preview_illustration.setChecked(bool(part.is_illustration))
@@ -147,7 +158,8 @@ class PreviewViewerMixin:
             self.preview_widget.set_hover_only(False)
             self.preview_widget.set_cutline_enabled(False)
             self.preview_widget.set_qimage(display_qimg)
-            self._set_status_label(self.lbl_preview_type, "statusMute", f"{cur_page_no}p · {fname}{sub_label} · 빈 페이지")
+            self.preview_widget.set_part_rects([], -1)
+            self._set_status_label(self.lbl_preview_type, "statusMute", f"{page_disp} · {fname}{sub_label} · 빈 페이지")
             return
 
         if not self._is_novel():
@@ -160,7 +172,8 @@ class PreviewViewerMixin:
             self.preview_widget.set_cutline_enabled(False)
             self.preview_widget.set_qimage(display_qimg)
             manga_note = part.split_note if part.split_note == "첫 장 표지 영역 자르기" else "원본 유지"
-            self._set_status_label(self.lbl_preview_type, "statusInfo", f"{cur_page_no}p{cover_tag} · {fname}{sub_label} · 만화 · {manga_note}")
+            self.preview_widget.set_part_rects([], -1)
+            self._set_status_label(self.lbl_preview_type, "statusInfo", f"{page_disp}{cover_tag} · {fname}{sub_label} · 만화 · {manga_note}")
             return
 
         if part.is_illustration:
@@ -188,6 +201,7 @@ class PreviewViewerMixin:
                 self.preview_widget.set_cutline_enabled(False)
                 self.preview_widget.set_side_crop_pcts(self._side_crop_pending[0], self._side_crop_pending[1])
                 self.preview_widget.set_side_crop_enabled(True)
+                self.preview_widget.set_part_rects([], -1)
                 self.preview_widget.set_qimage(display_qimg)
             else:
                 r_params = self._render_params()
@@ -195,8 +209,9 @@ class PreviewViewerMixin:
                 self.preview_widget.set_side_crop_enabled(False)
                 self.preview_widget.set_hover_only(True)
                 self.preview_widget.set_cutline_enabled(show_cut)
+                self.preview_widget.set_part_rects(part_rects, sub_idx)
                 self.preview_widget.set_qimage(display_qimg, edit_qimg=edit_qimg)
-            self._set_status_label(self.lbl_preview_type, "statusWarn", f"{cur_page_no}p{cover_tag} · {fname}{sub_label} · 삽화")
+            self._set_status_label(self.lbl_preview_type, "statusWarn", f"{page_disp}{cover_tag} · {fname}{sub_label} · 삽화")
         else:
             self.chk_preview_illust_trim.setVisible(False)
             self.btn_preview_unmerge.setVisible(False)
@@ -205,8 +220,9 @@ class PreviewViewerMixin:
             self.preview_widget.set_hover_only(False)
             show_cut = self.chk_remove_header.isChecked() and str(self.combo_header_cut.currentData()) != "off" and not part.header_cut_applied
             self.preview_widget.set_cutline_enabled(show_cut)
+            self.preview_widget.set_part_rects(part_rects, sub_idx)
             self.preview_widget.set_qimage(display_qimg)
-            self._set_status_label(self.lbl_preview_type, "statusOk", f"{cur_page_no}p · {fname}{sub_label} · 본문 텍스트")
+            self._set_status_label(self.lbl_preview_type, "statusOk", f"{page_disp} · {fname}{sub_label} · 본문 텍스트")
 
         self._sync_gallery_from_preview(file_idx, sub_idx, parts)
 
@@ -331,6 +347,7 @@ class PreviewViewerMixin:
             "illust_no_merge": dict(self._illust_no_merge),
             "illust_side_crops": dict(self._illust_side_crops),
             "no_auto_separate": dict(self._no_auto_separate),
+            "max_workers": int(self.adv.get("preview_workers", 4)),
         }
         dlg = getattr(self, "_gallery_dialog", None)
         if dlg is None or not isValid(dlg):
@@ -350,6 +367,12 @@ class PreviewViewerMixin:
         dlg.show()
         dlg.raise_()
         dlg.activateWindow()
+
+    def _on_preview_part_clicked(self, sub_idx: int):
+        if not self._preview_files or self._side_crop_editing:
+            return
+        self._cur_sub_idx = max(0, int(sub_idx))
+        self._refresh_preview()
 
     def _jump_to_preview_page(self, file_idx: int, sub_idx: int):
         if 0 <= file_idx < len(self._preview_files):

@@ -228,6 +228,14 @@ class StructureCheckWorkerMixin:
         except Exception as exc:
             self.log.emit(f"[Gemini 최종 구조 검수 실패] {exc}")
         self.progress.emit(3, 3)
+        if not self._cancelled and hasattr(self, "_process_queued_retries"):
+            ordered, chapters, cancelled_rq = self._process_queued_retries(
+                transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design, checks, content_checks,
+                printed_toc=[t[0] for t in _collect_printed_toc_titles(ordered)],
+            )
+            entries[:] = ordered
+            if cancelled_rq:
+                return
         for issue in local_issues:
             self.log.emit(f"[로컬 검사] {issue}")
         self.log.emit("최종 검수 완료: 적용 가능한 본문 수정은 OCR 백업과 EPUB에 반영됨")

@@ -1,4 +1,4 @@
-from ui.workers.entries import lookup_page_override
+from ui.workers.entries import compute_logical_page_labels, lookup_page_override
 from pathlib import Path
 import threading
 from typing import Dict, List
@@ -37,8 +37,14 @@ class NovelMixin():
         part_meta_by_page: Dict[int, tuple] = {}
         run_tmp = getattr(self, "_run_tmp_dir", None)
 
+        raw_label_map = compute_logical_page_labels([item[2] for item in expanded_parts])
+        page_labels = {
+            page_no: raw_label_map.get(page_no - 1, str(page_no))
+            for page_no in range(1, len(expanded_parts) + 1)
+        }
+        self._page_labels = dict(page_labels)
         init_meta = [
-            (page_no, bool(part.is_illustration), str(part_path or ""))
+            (page_no, bool(part.is_illustration), str(part_path or ""), page_labels.get(page_no, str(page_no)))
             for page_no, (_, _, part, part_path, _, blank) in enumerate(expanded_parts, start=1)
             if part_path is not None
         ]
@@ -484,6 +490,8 @@ class NovelMixin():
 
         if transcriber is not None:
             transcriber._header_loader = header_loader
+        self._transcriber_ref = transcriber
+        self._text_meta_ref = text_meta
         if transcriber is not None and epub_out is not None:
             self._run_final_gemini_check(
                 transcriber,

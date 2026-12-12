@@ -4,11 +4,12 @@ import re
 import shutil
 from typing import Dict, List
 
-from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPointF, QPropertyAnimation, QRectF, Qt
+from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPointF, QPropertyAnimation, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap, QTextCharFormat, QTextCursor, QTransform
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
+    QComboBox,
     QDialog,
     QFrame,
     QGraphicsPixmapItem,
@@ -40,9 +41,39 @@ _INNER_TAG_RE = re.compile(r"</?[^>]+>")
 _STATUS_COLORS = {
     "대기": "#8e92a4",
     "진행중": "#60a5fa",
+    "재시도 대기": "#facc15",
     "에러": "#fb923c",
     "실패": "#f87171",
 }
+
+
+def _derive_stage_name(stage_hint: str, log_line: str) -> str:
+    txt = str(log_line or "")
+    if "직접 수정" in txt:
+        return "직접 수정"
+    if "재시도 검수" in txt:
+        return "재시도 검수"
+    if "줄 수 불일치" in txt:
+        return "줄 수 재OCR"
+    if "OCR 재시도" in txt:
+        return "OCR 재시도"
+    if "plus 위치" in txt:
+        return "plus 위치 재확인"
+    if "최종 구조 검수" in txt:
+        return "최종 구조 검수"
+    if "title 병합" in txt or "목차" in txt or "구분자" in txt or "전환기호" in txt:
+        return "목차·제목 조정"
+    if stage_hint:
+        cleaned = re.sub(r"^\d+/\d+\s*", "", str(stage_hint)).strip()
+        cleaned = re.sub(r"\s*\(\d+/\d+\)\s*$", "", cleaned).strip()
+        m = re.search(r"최종 내용 검수\s*(\d+)/\d+", cleaned)
+        if m:
+            return f"내용 검수 {m.group(1)}차"
+        if cleaned:
+            return cleaned
+    if "Gemini 수정 반영" in txt:
+        return "내용 검수"
+    return "수정"
 
 
 class _SmoothWheelFilter(QObject):
@@ -294,9 +325,36 @@ class _ConnectorOverlay(QWidget):
 
 
 class _PageCompareDialog(QDialog):
-    def __init__(self, page_no: int, image_path: str, initial_text: str, current_text: str, logs: List[str], parent=None, commands: List = None):
+    retryRequested = Signal(int)
+    editApplied = Signal(int, str)
+
+    def __init__(
+        self,
+        page_no: int,
+        image_path: str,
+        initial_text: str,
+        current_text: str,
+        logs: List[str],
+        parent=None,
+        commands: List = None,
+        page_label: str = "",
+        history: List[dict] = None,
+        is_running: bool = False,
+        is_illustration: bool = False,
+        retry_queued: bool = False,
+    ):
         super().__init__(parent)
-        self.setWindowTitle(f"페이지 {page_no} 비교")
+        disp_label = page_label or str(page_no)
+        self._page_no = int(page_no)
+        self._page_label = disp_label
+        self._is_running = bool(is_running)
+        self._is_illustration = bool(is_illustration)
+        self._retry_queued = bool(retry_queued)
+        self._initial_text = (initial_text or "").replace("\r\n", "\n")
+        self._current_text = (current_text or "").replace("\r\n", "\n")
+        self._all_commands = list(commands or [])
+        self._history = list(history or [])
+        self.setWindowTitle(f"페이지 {disp_label} 비교")
         self.resize(1200, 760)
         self._image_path = image_path
         self._old_highlights = []
@@ -313,6 +371,15 @@ class _PageCompareDialog(QDialog):
         self.chk_vertical_text.toggled.connect(self._toggle_vertical_text)
         ctrl_row.addWidget(self.chk_rotate_ccw)
         ctrl_row.addWidget(self.chk_vertical_text)
+        ctrl_row.addSpacing(12)
+        ctrl_row.addWidget(QLabel("단계:"))
+        self.combo_stage = QComboBox()
+        self.combo_stage.setMinimumWidth(220)
+        self.combo_stage.addItem("전체 (초기 OCR → 최종)", -1)
+        for idx_h, h_item in enumerate(self._history):
+            self.combo_stage.addItem(f"{idx_h + 1}. {h_item.get('stage', '수정')}", idx_h)
+        self.combo_stage.currentIndexChanged.connect(self._on_stage_changed)
+        ctrl_row.addWidget(self.combo_stage)
         ctrl_row.addStretch()
         root.addLayout(ctrl_row)
 
@@ -387,7 +454,7 @@ class _PageCompareDialog(QDialog):
         new_lay.setContentsMargins(12, 16, 12, 12)
         self.new_stack = QStackedWidget()
         self.edit_new = _DiffTextEdit(new_text or "(없음)")
-        self.edit_new.setReadOnly(True)
+        self.edit_new.setReadOnly(self._is_running or self._is_illustration)
         _SmoothWheelFilter(self.edit_new, self)
         self.vert_new = VerticalTextView()
         self.new_stack.addWidget(self.edit_new)
@@ -421,9 +488,97 @@ class _PageCompareDialog(QDialog):
             log_lay.addWidget(ed_log)
             root.addWidget(log_box)
 
+        bottom_row = QHBoxLayout()
+        bottom_row.setSpacing(8)
+        self.lbl_action_status = QLabel("")
+        self.lbl_action_status.setStyleSheet("color:#86efac; font-size:12px;")
+        bottom_row.addWidget(self.lbl_action_status)
+        bottom_row.addStretch(1)
+
+        self.btn_retry = QPushButton("재시도 예약됨" if self._retry_queued else "다시시도")
+        self.btn_retry.setEnabled(self._is_running and not self._is_illustration and not self._retry_queued)
+        if not self._is_running:
+            self.btn_retry.setToolTip("변환 진행 중에만 예약할 수 있습니다.")
+        self.btn_retry.clicked.connect(self._on_retry_clicked)
+        bottom_row.addWidget(self.btn_retry)
+
+        self.btn_edit = QPushButton("수정하기")
+        self.btn_edit.setObjectName("primaryBtn")
+        self.btn_edit.setEnabled((not self._is_running) and (not self._is_illustration))
+        if self._is_running:
+            self.btn_edit.setToolTip("모든 작업이 완료된 후 사용할 수 있습니다.")
+        self.btn_edit.clicked.connect(self._on_edit_clicked)
+        bottom_row.addWidget(self.btn_edit)
+
         btn_close = QPushButton("닫기")
         btn_close.clicked.connect(self.accept)
-        root.addWidget(btn_close, 0, Qt.AlignmentFlag.AlignRight)
+        bottom_row.addWidget(btn_close)
+        root.addLayout(bottom_row)
+
+
+    def _on_stage_changed(self, _idx: int):
+        data = self.combo_stage.currentData()
+        if data is None or int(data) < 0:
+            old_t = self._initial_text
+            new_t = self._current_text
+            cmds = self._all_commands
+            can_edit = (not self._is_running) and (not self._is_illustration)
+        else:
+            h_item = self._history[int(data)]
+            old_t = str(h_item.get("before", "") or "").replace("\r\n", "\n")
+            new_t = str(h_item.get("after", "") or "").replace("\r\n", "\n")
+            cmds = list(h_item.get("commands") or [])
+            can_edit = (not self._is_running) and (not self._is_illustration)
+        self._commands = cmds
+        self.edit_old.setPlainText(old_t or "(없음)")
+        self.edit_new.setPlainText(new_t or "(없음)")
+        self.edit_new.setReadOnly(not can_edit)
+        if old_t and new_t:
+            self._apply_diff_highlights(old_t, new_t)
+        else:
+            self.edit_old.setExtraSelections([])
+            self.edit_new.setExtraSelections([])
+            self.edit_old.set_box_ranges([])
+            self.edit_new.set_box_ranges([])
+            if hasattr(self, "_connector"):
+                self._connector.set_pairs([])
+        if self.chk_vertical_text.isChecked():
+            self.vert_old.set_text(self.edit_old.toPlainText(), self._old_highlights)
+            self.vert_new.set_text(self.edit_new.toPlainText(), self._new_highlights)
+
+    def _on_retry_clicked(self):
+        if not self._is_running or self._is_illustration or self._retry_queued:
+            return
+        self._retry_queued = True
+        self.btn_retry.setText("재시도 예약됨")
+        self.btn_retry.setEnabled(False)
+        self.lbl_action_status.setText("현재 작업이 끝나면 재시도 목록에서 실행됩니다.")
+        self.retryRequested.emit(self._page_no)
+
+    def _on_edit_clicked(self):
+        if self._is_running or self._is_illustration:
+            return
+        edited = self.edit_new.toPlainText()
+        if edited == "(없음)":
+            edited = ""
+        self._history.append({
+            "stage": "직접 수정",
+            "before": self._current_text,
+            "after": edited,
+            "commands": [],
+            "log": "사용자 직접 수정 반영",
+        })
+        self._current_text = edited
+        self.combo_stage.blockSignals(True)
+        self.combo_stage.addItem(f"{len(self._history)}. 직접 수정", len(self._history) - 1)
+        self.combo_stage.setCurrentIndex(0)
+        self.combo_stage.blockSignals(False)
+        self._commands = self._all_commands
+        self.edit_old.setPlainText(self._initial_text or "(없음)")
+        if self._initial_text and self._current_text:
+            self._apply_diff_highlights(self._initial_text, self._current_text)
+        self.lbl_action_status.setText("수정 사항이 백업 및 EPUB에 즉시 반영되었습니다.")
+        self.editApplied.emit(self._page_no, edited)
 
     def _render_image(self):
         if self._image_path and Path(self._image_path).is_file():
@@ -659,9 +814,9 @@ class _PageCompareDialog(QDialog):
 
 
 class _PageLogDialog(QDialog):
-    def __init__(self, page_no: int, logs: List[str], parent=None):
+    def __init__(self, page_no: int, logs: List[str], parent=None, page_label: str = ""):
         super().__init__(parent)
-        self.setWindowTitle(f"페이지 {page_no} 로그")
+        self.setWindowTitle(f"페이지 {page_label or page_no} 로그")
         self.resize(660, 440)
         lay = QVBoxLayout(self)
         ed = QPlainTextEdit("\n".join(logs) if logs else "기록된 로그가 없습니다.")
@@ -674,9 +829,13 @@ class _PageLogDialog(QDialog):
 
 
 class _PageCardWidget(QFrame):
-    def __init__(self, page_no: int, is_illustration: bool, image_path: str, parent=None):
+    retryRequested = Signal(int)
+    editApplied = Signal(int, str)
+
+    def __init__(self, page_no: int, is_illustration: bool, image_path: str, parent=None, page_label: str = ""):
         super().__init__(parent)
         self.page_no = page_no
+        self.page_label = page_label or str(page_no)
         self.is_illustration = is_illustration
         self.image_path = image_path
         self.status = "대기"
@@ -685,6 +844,11 @@ class _PageCardWidget(QFrame):
         self.current_text = ""
         self.logs: List[str] = []
         self.commands: List = []
+        self.history: List[dict] = []
+        self._pending_commands: List = []
+        self.retry_queued = False
+        self._is_running_ref = lambda: True
+        self._current_stage_ref = lambda: ""
         self._visible_logs: List[str] = []
 
         self.setObjectName("pageCard")
@@ -700,7 +864,7 @@ class _PageCardWidget(QFrame):
         title_line = QHBoxLayout()
         title_line.setSpacing(6)
         kind = " (삽화)" if is_illustration else ""
-        self.lbl_title = QLabel(f"페이지 {page_no}{kind}")
+        self.lbl_title = QLabel(f"페이지 {self.page_label}{kind}")
         self.lbl_title.setStyleSheet("font-weight:700; font-size:13px;")
         self.lbl_mod_badge = QLabel("수정됨")
         self.lbl_mod_badge.setObjectName("modBadge")
@@ -749,6 +913,7 @@ class _PageCardWidget(QFrame):
         if status:
             self.status = status
             if status == "성공":
+                self.retry_queued = False
                 self.lbl_status.setText("")
                 self.lbl_status.setVisible(False)
                 self._visible_logs = [
@@ -763,9 +928,20 @@ class _PageCardWidget(QFrame):
         if current_text:
             if not self.initial_text:
                 self.initial_text = current_text
-            elif current_text != self.initial_text:
-                self.has_modified = True
-                self.lbl_mod_badge.setVisible(True)
+            else:
+                if current_text != self.current_text:
+                    stage_name = _derive_stage_name(self._current_stage_ref(), log_line)
+                    self.history.append({
+                        "stage": stage_name,
+                        "before": self.current_text,
+                        "after": current_text,
+                        "commands": list(self._pending_commands),
+                        "log": _clean_reason_line(log_line),
+                    })
+                if current_text != self.initial_text:
+                    self.has_modified = True
+                    self.lbl_mod_badge.setVisible(True)
+            self._pending_commands.clear()
             self.current_text = current_text
         if log_line:
             clean_l = _clean_reason_line(log_line)
@@ -785,22 +961,52 @@ class _PageCardWidget(QFrame):
             self.sep.setVisible(False)
             self.lbl_changelog.setVisible(False)
 
+    def mark_retry_queued(self):
+        self.retry_queued = True
+        self.update_state(status="재시도 대기", log_line="재시도 대기열에 추가됨")
+
     def _open_compare(self):
-        dlg = _PageCompareDialog(self.page_no, self.image_path, self.initial_text, self.current_text, self.logs, self, commands=self.commands)
+        dlg = _PageCompareDialog(
+            self.page_no,
+            self.image_path,
+            self.initial_text,
+            self.current_text,
+            self.logs,
+            self,
+            commands=self.commands,
+            page_label=self.page_label,
+            history=self.history,
+            is_running=bool(self._is_running_ref()),
+            is_illustration=self.is_illustration,
+            retry_queued=self.retry_queued,
+        )
+        dlg.retryRequested.connect(self._on_dlg_retry)
+        dlg.editApplied.connect(self._on_dlg_edit)
         dlg.exec()
 
+    def _on_dlg_retry(self, page_no: int):
+        self.mark_retry_queued()
+        self.retryRequested.emit(page_no)
+
+    def _on_dlg_edit(self, page_no: int, edited_text: str):
+        self.editApplied.emit(page_no, edited_text)
+
     def _open_log(self):
-        dlg = _PageLogDialog(self.page_no, self.logs, self)
+        dlg = _PageLogDialog(self.page_no, self.logs, self, page_label=self.page_label)
         dlg.exec()
 
 
 class LiveProgressDialog(QDialog):
+    retryPageRequested = Signal(int)
+    manualEditRequested = Signal(int, str)
+
     def __init__(self, title: str = "진행 현황", parent=None):
         super().__init__(parent, Qt.WindowType.Window)
         self.setWindowTitle(title)
         self.resize(640, 840)
         self._running = True
         self._run_tmp_dir = ""
+        self._current_stage = ""
         self._cards: Dict[int, _PageCardWidget] = {}
         self._cur_filter = "all"
 
@@ -922,6 +1128,7 @@ class LiveProgressDialog(QDialog):
             card.setVisible(self._card_matches_filter(card))
 
     def set_stage(self, stage: str):
+        self._current_stage = str(stage or "")
         self.progress_bar.setFormat(f"{stage} · %p%")
 
     def set_progress(self, current: int, total: int):
@@ -937,7 +1144,12 @@ class LiveProgressDialog(QDialog):
         insert_pos = 0
         for item in pages_meta:
             p_no, is_ill, img_path = int(item[0]), bool(item[1]), str(item[2] or "")
-            card = _PageCardWidget(p_no, is_ill, img_path, self.cards_container)
+            p_lbl = str(item[3]) if len(item) > 3 and item[3] else str(p_no)
+            card = _PageCardWidget(p_no, is_ill, img_path, self.cards_container, page_label=p_lbl)
+            card._is_running_ref = lambda: self._running
+            card._current_stage_ref = lambda: self._current_stage
+            card.retryRequested.connect(self.retryPageRequested)
+            card.editApplied.connect(self.manualEditRequested)
             self._cards[p_no] = card
             self.cards_layout.insertWidget(insert_pos, card)
             insert_pos += 1
@@ -974,6 +1186,7 @@ class LiveProgressDialog(QDialog):
         card = self._cards.get(int(page_no))
         if card is not None and cmds:
             card.commands.extend(cmds)
+            card._pending_commands.extend(cmds)
 
     def update_page_status(self, page_no: int, status: str, log_line: str, current_text: str):
         card = self._cards.get(int(page_no))

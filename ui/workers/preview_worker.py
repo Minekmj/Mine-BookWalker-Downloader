@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -203,7 +204,7 @@ def resolve_parts_for_file(
                 val = bool(m_val)
                 merged.is_illustration = val
                 merged.analysis_reason = "사용자 지정 삽화" if val else "사용자 지정 본문"
-            return _apply_side_crops(
+            expanded = _apply_side_crops(
                 file_path,
                 file_idx,
                 [merged],
@@ -212,8 +213,9 @@ def resolve_parts_for_file(
                 side_crop_editing,
                 cur_file_idx,
             )
+            return _apply_post_side_crop_overrides(expanded, fname, classification_overrides)
 
-    return _apply_side_crops(
+    expanded = _apply_side_crops(
         file_path,
         file_idx,
         overrides,
@@ -222,43 +224,76 @@ def resolve_parts_for_file(
         side_crop_editing,
         cur_file_idx,
     )
+    return _apply_post_side_crop_overrides(expanded, fname, classification_overrides)
+
+
+def _apply_post_side_crop_overrides(parts: List[SplitPart], fname: str, classification_overrides: Dict) -> List[SplitPart]:
+    if not classification_overrides:
+        return parts
+    out: List[SplitPart] = []
+    for idx, p in enumerate(parts):
+        if getattr(p, "side_crop_origin_key", ""):
+            ov_val, ov_ok = lookup_page_override(classification_overrides, fname, idx, p.fingerprint or "")
+            if ov_ok:
+                val = bool(ov_val)
+                p = SplitPart(
+                    p.image,
+                    p.split_note,
+                    val,
+                    "사용자 지정 삽화" if val else "사용자 지정 본문",
+                    header_cut_applied=p.header_cut_applied,
+                    detected_header_cut_y=p.detected_header_cut_y,
+                    is_mini_illust=p.is_mini_illust,
+                    image_path=p.image_path,
+                    fingerprint=p.fingerprint,
+                    is_blank=p.is_blank,
+                    side_crop_origin_key=p.side_crop_origin_key,
+                    side_crop_applied=p.side_crop_applied,
+                )
+        out.append(p)
+    return out
 
 
 
-def _compose_split_parts_preview(rendered_items: List[Tuple[SplitPart, Image.Image]]) -> Optional[Image.Image]:
+def _compose_split_parts_preview(rendered_items: List[Tuple[int, SplitPart, Image.Image]]) -> Tuple[Optional[Image.Image], List[Tuple[int, int, int, int, int]]]:
     if not rendered_items:
-        return None
+        return None, []
     if len(rendered_items) == 1:
-        return rendered_items[0][1]
+        idx0, _, im0 = rendered_items[0]
+        if im0 is None:
+            return None, []
+        return im0, [(0, 0, im0.width, im0.height, idx0)]
 
-    ill_pos = next((i for i, (p, _) in enumerate(rendered_items) if p.is_illustration), None)
+    ill_pos = next((i for i, (_, p, _) in enumerate(rendered_items) if p.is_illustration), None)
     if ill_pos is not None:
-        sc_lefts = [item for item in rendered_items if item[0].split_note == "삽화 좌측 본문 분리"]
-        sc_rights = [item for item in rendered_items if item[0].split_note == "삽화 우측 본문 분리"]
+        sc_lefts = [item for item in rendered_items if item[1].split_note == "삽화 좌측 본문 분리"]
+        sc_rights = [item for item in rendered_items if item[1].split_note == "삽화 우측 본문 분리"]
         mids = [rendered_items[ill_pos]]
         used = set(id(x) for x in sc_lefts + sc_rights + mids)
-        
         auto_rights = [item for idx_i, item in enumerate(rendered_items) if id(item) not in used and idx_i < ill_pos]
         auto_lefts = [item for idx_i, item in enumerate(rendered_items) if id(item) not in used and idx_i > ill_pos]
         ordered = auto_lefts + sc_lefts + mids + sc_rights + auto_rights
     else:
         ordered = list(reversed(rendered_items))
 
-    imgs = [im.convert("RGB") for _, im in ordered if im is not None]
-    if not imgs:
-        return None
-    if len(imgs) == 1:
-        return imgs[0]
+    valid_items = [(s_idx, im.convert("RGB")) for s_idx, _, im in ordered if im is not None]
+    if not valid_items:
+        return None, []
+    if len(valid_items) == 1:
+        s_idx0, im0 = valid_items[0]
+        return im0, [(0, 0, im0.width, im0.height, s_idx0)]
 
-    max_h = max(im.height for im in imgs)
+    max_h = max(im.height for _, im in valid_items)
     gap = max(18, int(round(max_h * 0.018)))
-    total_w = sum(im.width for im in imgs) + gap * (len(imgs) - 1)
+    total_w = sum(im.width for _, im in valid_items) + gap * (len(valid_items) - 1)
     canvas = Image.new("RGB", (total_w, max_h), (48, 51, 58))
+    part_rects: List[Tuple[int, int, int, int, int]] = []
     x = 0
-    for im in imgs:
+    for s_idx, im in valid_items:
         canvas.paste(im, (x, 0))
+        part_rects.append((x, 0, x + im.width, im.height, s_idx))
         x += im.width + gap
-    return canvas
+    return canvas, part_rects
 
 
 class PreviewRenderWorker(QThread):
@@ -329,7 +364,7 @@ class PreviewRenderWorker(QThread):
         if not group_indices:
             group_indices = [sub_idx]
 
-        if not s["side_crop_editing"] and len(group_indices) > 1:
+        if not s["side_crop_editing"] and len(group_indices) > 1 and sub_idx not in group_indices:
             illust_idx = next((idx for idx in group_indices if resolved_parts[idx].is_illustration), None)
             if illust_idx is not None:
                 sub_idx = illust_idx
@@ -346,6 +381,7 @@ class PreviewRenderWorker(QThread):
         display_qimg: Optional[QImage] = None
         edit_qimg: Optional[QImage] = None
         trim_this = False
+        part_rects: List[Tuple[int, int, int, int, int]] = []
 
         if p_img is None or is_blank:
             display_qimg = pil_to_qimage(p_img)
@@ -354,7 +390,7 @@ class PreviewRenderWorker(QThread):
         elif not s["side_crop_editing"] and len(group_indices) > 1:
             r_params = s["render_params"]
             trim_overrides = s["illust_trim_overrides"]
-            rendered_items: List[Tuple[SplitPart, Image.Image]] = []
+            rendered_items: List[Tuple[int, SplitPart, Image.Image]] = []
             for g_idx in group_indices:
                 g_part = resolved_parts[g_idx]
                 g_img = part_image(g_part)
@@ -378,12 +414,12 @@ class PreviewRenderWorker(QThread):
                         is_mini_illust=g_part.is_mini_illust,
                     )
                     g_disp = render_illustration_image(render_part, r_params, trim_override=g_trim, side_crop=None)
-                    rendered_items.append((g_part, g_disp))
+                    rendered_items.append((g_idx, g_part, g_disp))
                 else:
-                    rendered_items.append((g_part, g_img))
+                    rendered_items.append((g_idx, g_part, g_img))
                 if self._cancelled:
                     return
-            composed = _compose_split_parts_preview(rendered_items)
+            composed, part_rects = _compose_split_parts_preview(rendered_items)
             display_qimg = pil_to_qimage(composed if composed is not None else p_img)
             if part.is_illustration:
                 edit_qimg = pil_to_qimage(p_img)
@@ -436,6 +472,8 @@ class PreviewRenderWorker(QThread):
                 "trim_this": trim_this,
                 "display_qimg": display_qimg,
                 "edit_qimg": edit_qimg,
+                "part_rects": part_rects,
+                "group_sub_indices": group_indices,
             },
         )
 
@@ -613,9 +651,9 @@ def build_gallery_items_for_parts(
         p_img = part_image(part)
         if p_img is None:
             continue
-        key = classification_key_for_part(file_path.name, part_index, part)
-        if key in trim_overrides:
-            trim_this = bool(trim_overrides[key])
+        tv, tok = lookup_page_override(trim_overrides, file_path.name, part_index, part.fingerprint or '')
+        if tok:
+            trim_this = bool(tv)
         else:
             trim_this = default_illust_trim_enabled(part, {"trim_enabled": r_params["trim_enabled"]})
 
@@ -637,7 +675,7 @@ def build_gallery_items_for_parts(
         if cancelled_fn and cancelled_fn():
             return items
         thumb = display_img.copy()
-        thumb.thumbnail((360, 480), Image.Resampling.LANCZOS)
+        thumb.thumbnail((240, 320), Image.Resampling.BILINEAR)
         qimg = pil_to_qimage(thumb)
         if cancelled_fn and cancelled_fn():
             return items
@@ -692,31 +730,78 @@ class IllustrationGalleryWorker(QThread):
         r_params: Dict = s["render_params"]
         trim_overrides: Dict = s["illust_trim_overrides"]
 
-        for file_index, file_path in enumerate(self._files):
-            if self._cancelled:
-                return
+        pending_indices = []
+        done_count = 0
+        for file_index in range(total):
             if file_index in self._skip_files:
-                self.progress.emit(file_index + 1, total)
-                continue
+                done_count += 1
+            else:
+                pending_indices.append(file_index)
+        if done_count:
+            self.progress.emit(done_count, total)
 
+        def _scan_one(file_index: int):
+            if self._cancelled:
+                return file_index, None, []
+            file_path = self._files[file_index]
             base_parts = cached_map.get(file_index)
+            if base_parts is not None:
+                for bp in base_parts:
+                    if bp.image is None and (bp.image_path is None or not Path(bp.image_path).is_file()):
+                        base_parts = None
+                        break
+            newly_analyzed = None
+            work_base_parts = base_parts
             if base_parts is None:
-                base_parts = compute_and_cache_base_parts(
-                    file_path=file_path,
-                    file_idx=file_index,
-                    is_novel=is_novel,
-                    analysis_params=s["analysis_params"],
-                    cache_dir=cache_dir,
-                    cover_crop_enabled=s["cover_crop_enabled"],
-                    cover_crop_rect=s["cover_crop_rect"],
-                    no_auto_separate=s["no_auto_separate"],
-                )
-                if self._cancelled:
-                    return
-                self.page_analyzed.emit(file_index, base_parts, params_key)
-
+                img = load_image_rgb(file_path)
+                if not is_novel and file_index == 0 and s["cover_crop_enabled"] and s["cover_crop_rect"]:
+                    cropped = crop_normalized_rect(img, s["cover_crop_rect"])
+                    raw_parts = [SplitPart(cropped, "첫 장 표지 영역 자르기", True, "사용자 지정 표지 영역")]
+                else:
+                    ap = dict(s["analysis_params"])
+                    ap["auto_separate_disabled"] = bool((s["no_auto_separate"] or {}).get(file_path.name, False))
+                    raw_parts = compute_base_parts(img, file_index == 0, is_novel, ap)
+                cached_parts = []
+                mem_parts = []
+                for part_idx, part in enumerate(raw_parts):
+                    fp = part.fingerprint or image_fingerprint(part.image)
+                    blank = part.is_blank if part.is_blank is not None else is_blank_image(part.image)
+                    out_path = cache_dir / f"{file_index:05d}_{part_idx:02d}.png"
+                    save_tmp_image(part.image, out_path)
+                    cached_parts.append(
+                        SplitPart(
+                            None,
+                            part.split_note,
+                            part.is_illustration,
+                            part.analysis_reason,
+                            header_cut_applied=part.header_cut_applied,
+                            detected_header_cut_y=part.detected_header_cut_y,
+                            is_mini_illust=part.is_mini_illust,
+                            image_path=out_path,
+                            fingerprint=fp,
+                            is_blank=blank,
+                        )
+                    )
+                    mem_parts.append(
+                        SplitPart(
+                            part.image,
+                            part.split_note,
+                            part.is_illustration,
+                            part.analysis_reason,
+                            header_cut_applied=part.header_cut_applied,
+                            detected_header_cut_y=part.detected_header_cut_y,
+                            is_mini_illust=part.is_mini_illust,
+                            image_path=out_path,
+                            fingerprint=fp,
+                            is_blank=blank,
+                        )
+                    )
+                newly_analyzed = cached_parts
+                work_base_parts = mem_parts
+            if self._cancelled:
+                return file_index, None, []
             parts = resolve_parts_for_file(
-                base_parts=base_parts,
+                base_parts=work_base_parts,
                 file_path=file_path,
                 file_idx=file_index,
                 is_novel=is_novel,
@@ -727,7 +812,6 @@ class IllustrationGalleryWorker(QThread):
                 side_crop_editing=False,
                 cur_file_idx=-1,
             )
-
             items = build_gallery_items_for_parts(
                 file_path=file_path,
                 file_idx=file_index,
@@ -736,10 +820,25 @@ class IllustrationGalleryWorker(QThread):
                 trim_overrides=trim_overrides,
                 cancelled_fn=lambda: self._cancelled,
             )
-            if self._cancelled:
-                return
-            self.file_scanned.emit(self._request_id, file_index, items)
-            self.progress.emit(file_index + 1, total)
+            return file_index, newly_analyzed, items
+
+        max_workers = max(2, min(8, int(s.get("max_workers", 4))))
+        if pending_indices:
+            with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                futs = [executor.submit(_scan_one, idx) for idx in pending_indices]
+                for fut in as_completed(futs):
+                    if self._cancelled:
+                        executor.shutdown(wait=False, cancel_futures=True)
+                        return
+                    file_index, newly_analyzed, items = fut.result()
+                    if self._cancelled:
+                        executor.shutdown(wait=False, cancel_futures=True)
+                        return
+                    if newly_analyzed is not None:
+                        self.page_analyzed.emit(file_index, newly_analyzed, params_key)
+                    self.file_scanned.emit(self._request_id, file_index, items)
+                    done_count += 1
+                    self.progress.emit(done_count, total)
 
         if not self._cancelled:
             self.scan_finished.emit(self._request_id)

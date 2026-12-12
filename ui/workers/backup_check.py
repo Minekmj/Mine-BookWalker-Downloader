@@ -103,7 +103,7 @@ class BackupCheckWorker(QThread):
             resolved = []
             for original_index, part in enumerate(parts):
                 fp = image_fingerprint(part.image)
-                blank = is_blank_image(part.image)
+                blank = bool(part.is_blank) if part.is_blank is not None else is_blank_image(part.image)
                 override_key = f"{path.name}::{original_index}::{fp}"
                 ov_v, ov_ok = lookup_page_override(classification_overrides, path.name, original_index, fp)
                 if ov_ok:
@@ -165,9 +165,10 @@ class BackupCheckWorker(QThread):
 
         seen_text = set()
         filtered = []
-        first_nb = next((i for i, it in enumerate(all_pages) if not it[4]), 0)
-        for item in all_pages[first_nb:]:
+        for item in all_pages:
             _, _, part, fp, blank = item
+            if blank:
+                continue
             if part.is_illustration:
                 filtered.append(item)
             elif fp not in seen_text:

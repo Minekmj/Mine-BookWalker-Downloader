@@ -10,6 +10,7 @@ class CutlinePreviewWidget(QWidget):
     cutlineChanged = Signal(float)
     sideCropChanged = Signal(float, float)
     wheelPageChanged = Signal(int)
+    partClicked = Signal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -29,6 +30,8 @@ class CutlinePreviewWidget(QWidget):
         self._right_pct: float = 0.0
         self._side_dragging: Optional[str] = None
         self._img_rect = QRectF()
+        self._part_rects = []
+        self._active_part_sub_idx: int = -1
 
     def _to_pixmap(self, img: Optional[Image.Image]) -> Optional[QPixmap]:
         if img is None:
@@ -52,6 +55,11 @@ class CutlinePreviewWidget(QWidget):
         self._hover_edit = False
         self._dragging = False
         self._side_dragging = None
+        self.update()
+
+    def set_part_rects(self, part_rects, active_sub_idx: int = -1):
+        self._part_rects = list(part_rects or [])
+        self._active_part_sub_idx = int(active_sub_idx)
         self.update()
 
     def set_hover_only(self, enabled: bool):
@@ -155,6 +163,20 @@ class CutlinePreviewWidget(QWidget):
         self._img_rect = rect
         painter.drawPixmap(rect.toRect(), active_pixmap)
 
+        if not self._hover_edit and not self._side_crop_enabled and len(self._part_rects) > 1 and active_pixmap.width() > 0 and active_pixmap.height() > 0:
+            sx = rect.width() / float(active_pixmap.width())
+            sy = rect.height() / float(active_pixmap.height())
+            for x1, y1, x2, y2, s_idx in self._part_rects:
+                pr = QRectF(rect.left() + x1 * sx, rect.top() + y1 * sy, (x2 - x1) * sx, (y2 - y1) * sy)
+                if s_idx == self._active_part_sub_idx:
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+                    painter.setPen(QPen(QColor("#a89ef0"), 2.5, Qt.PenStyle.SolidLine))
+                    painter.drawRect(pr.adjusted(1.5, 1.5, -1.5, -1.5))
+                else:
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+                    painter.setPen(QPen(QColor(142, 146, 164, 120), 1.0, Qt.PenStyle.DashLine))
+                    painter.drawRect(pr.adjusted(1.0, 1.0, -1.0, -1.0))
+
         if self._side_crop_enabled:
             self._draw_side_cutlines(painter, rect)
 
@@ -208,6 +230,16 @@ class CutlinePreviewWidget(QWidget):
                     self.setCursor(Qt.CursorShape.SizeHorCursor)
                     event.accept()
                     return
+            if not self._side_crop_enabled and not self._hover_edit and len(self._part_rects) > 1 and self._pixmap and self._pixmap.width() > 0 and self._pixmap.height() > 0:
+                px = (event.position().x() - self._img_rect.left()) * (float(self._pixmap.width()) / max(1.0, self._img_rect.width()))
+                py = (event.position().y() - self._img_rect.top()) * (float(self._pixmap.height()) / max(1.0, self._img_rect.height()))
+                for x1, y1, x2, y2, s_idx in self._part_rects:
+                    if x1 <= px <= x2 and y1 <= py <= y2:
+                        if s_idx != self._active_part_sub_idx:
+                            self.partClicked.emit(int(s_idx))
+                            event.accept()
+                            return
+                        break
             if self._cutline_enabled and (not self._hover_only or self._hover_edit):
                 y_top = self._img_rect.top() + self._img_rect.height() * (self._top_pct / 100.0)
                 if abs(event.position().y() - y_top) <= 15:
@@ -261,7 +293,17 @@ class CutlinePreviewWidget(QWidget):
                 if normal_rect.contains(pos) and pos.y() <= normal_rect.top() + min(42.0, normal_rect.height() * 0.12):
                     self._hover_edit = True
                     self.update()
-        if self._cutline_enabled and not self._img_rect.isEmpty() and (not self._hover_only or self._hover_edit):
+        hover_inactive_part = False
+        if not self._side_crop_enabled and not self._hover_edit and len(self._part_rects) > 1 and not self._img_rect.isEmpty() and self._pixmap and self._pixmap.width() > 0 and self._pixmap.height() > 0:
+            px = (pos.x() - self._img_rect.left()) * (float(self._pixmap.width()) / max(1.0, self._img_rect.width()))
+            py = (pos.y() - self._img_rect.top()) * (float(self._pixmap.height()) / max(1.0, self._img_rect.height()))
+            for x1, y1, x2, y2, s_idx in self._part_rects:
+                if x1 <= px <= x2 and y1 <= py <= y2 and s_idx != self._active_part_sub_idx:
+                    hover_inactive_part = True
+                    break
+        if hover_inactive_part:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        elif self._cutline_enabled and not self._img_rect.isEmpty() and (not self._hover_only or self._hover_edit):
             y_top = self._img_rect.top() + self._img_rect.height() * (self._top_pct / 100.0)
             hit = abs(pos.y() - y_top) <= 18
             self.setCursor(Qt.CursorShape.SizeVerCursor if hit else Qt.CursorShape.ArrowCursor)

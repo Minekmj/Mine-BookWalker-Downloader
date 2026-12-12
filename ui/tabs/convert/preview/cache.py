@@ -12,6 +12,7 @@ from core.vision.novel_detector import SplitPart
 from ui.workers.analysis_worker import PageAnalysisWorker
 from PIL import Image
 from ui.workers.preview_worker import (
+    build_gallery_items_for_parts,
     PreviewRenderWorker,
     PreviewSearchWorker,
     part_image,
@@ -153,15 +154,12 @@ class PreviewCacheMixin:
 
     def _rebuild_preview_pages(self) -> List[Dict]:
         pages: List[Dict] = []
-        seen_non_blank = False
         for file_idx in range(len(self._preview_files)):
             sub_groups = self._resolved_non_blank_sub_groups(file_idx)
             if sub_groups is not None:
                 for grp, is_blank_grp in sub_groups:
-                    if not seen_non_blank:
-                        if is_blank_grp:
-                            continue
-                        seen_non_blank = True
+                    if is_blank_grp:
+                        continue
                     pages.append({
                         "page_no": len(pages) + 1,
                         "file_idx": file_idx,
@@ -170,7 +168,6 @@ class PreviewCacheMixin:
                         "estimated": False,
                     })
             else:
-                seen_non_blank = True
                 est = self._estimate_unanalyzed_page_count(file_idx)
                 for sub_idx in range(est):
                     pages.append({
@@ -232,7 +229,7 @@ class PreviewCacheMixin:
             setattr(self, attr_name, None)
 
     def shutdown_preview_workers(self):
-        for timer_attr in ("_analysis_timer", "_preview_render_timer"):
+        for timer_attr in ("_analysis_timer", "_preview_render_timer", "_gallery_refresh_timer"):
             timer = getattr(self, timer_attr, None)
             if timer is not None:
                 try:
@@ -410,3 +407,29 @@ class PreviewCacheMixin:
             self._refresh_preview()
         elif hasattr(self, "_update_preview_page_counter"):
             self._update_preview_page_counter(pages)
+        dlg = getattr(self, "_gallery_dialog", None)
+        if dlg is not None and isValid(dlg) and dlg.isVisible() and self._is_novel():
+            by_file, scanned = self._ensure_gallery_cache()
+            if index not in scanned:
+                resolved = resolve_parts_for_file(
+                    base_parts=parts,
+                    file_path=self._preview_files[index],
+                    file_idx=index,
+                    is_novel=True,
+                    split_large_images=self.chk_split_large.isChecked(),
+                    classification_overrides=self._classification_overrides,
+                    illust_no_merge=self._illust_no_merge,
+                    illust_side_crops=self._illust_side_crops,
+                    side_crop_editing=False,
+                    cur_file_idx=-1,
+                )
+                items = build_gallery_items_for_parts(
+                    file_path=self._preview_files[index],
+                    file_idx=index,
+                    parts=resolved,
+                    r_params=self._render_params(),
+                    trim_overrides=self._illust_trim_overrides,
+                )
+                by_file[index] = items
+                scanned.add(index)
+                dlg.sync_file_items(index, items)

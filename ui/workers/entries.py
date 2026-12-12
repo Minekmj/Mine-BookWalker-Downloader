@@ -216,3 +216,52 @@ class EntryMixin():
             "is_cover": page_no == 1,
             "source_config": self._source_config(source_name=source_name, override_key=f"{source_name}::{part_index}::{fp}", side_crop_origin_key=getattr(part, "side_crop_origin_key", "")),
         }
+
+
+def compute_logical_page_labels(items) -> dict:
+    groups = []
+    cur_group = []
+    cur_origin = ""
+    cur_auto = False
+
+    for idx, item in enumerate(items):
+        split_note = str(getattr(item, "split_note", "") or "")
+        origin_key = str(getattr(item, "side_crop_origin_key", "") or "")
+        is_auto = split_note.startswith("본문·삽화 분할")
+
+        if origin_key:
+            if cur_group and cur_origin == origin_key:
+                cur_group.append(idx)
+            else:
+                if cur_group:
+                    groups.append(cur_group)
+                cur_group = [idx]
+                cur_origin = origin_key
+                cur_auto = is_auto
+        elif is_auto:
+            if cur_group and cur_auto and not cur_origin and len(cur_group) < 2:
+                cur_group.append(idx)
+            else:
+                if cur_group:
+                    groups.append(cur_group)
+                cur_group = [idx]
+                cur_origin = ""
+                cur_auto = True
+        else:
+            if cur_group:
+                groups.append(cur_group)
+            cur_group = [idx]
+            cur_origin = ""
+            cur_auto = False
+
+    if cur_group:
+        groups.append(cur_group)
+
+    labels = {}
+    for logical_no, grp in enumerate(groups, start=1):
+        if len(grp) == 1:
+            labels[grp[0]] = str(logical_no)
+        else:
+            for sub_no, item_idx in enumerate(grp, start=1):
+                labels[item_idx] = f"{logical_no}-{sub_no}"
+    return labels

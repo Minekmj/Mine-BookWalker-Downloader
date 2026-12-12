@@ -2,8 +2,11 @@ from pathlib import Path
 
 from PySide6.QtWidgets import QMessageBox
 
+from core.export.epub.styles import EpubDesignConfig
+from core.export.exporters import export_light_novel, load_ocr_backup, save_ocr_backup
 from core.gemini import parse_api_keys
 from core.config.paths import DIR_BACK_OCR, DIR_EPUB, DIR_OUT
+from ui.workers.entries import EntryMixin
 from ui.dialogs.correction_preview_dialog import CorrectionPreviewDialog
 from ui.dialogs.fail_dialog import FailureReviewDialog
 from ui.dialogs.live_progress_dialog import LiveProgressDialog
@@ -155,7 +158,19 @@ class RunMixin():
         self.worker.progress.connect(self._on_progress)
         self.worker.progress_stage.connect(self._on_progress_stage)
         self.worker.token_usage.connect(self._on_token_usage)
+        self._last_novel_export_ctx = {
+            "book_title": title,
+            "backup_dir": DIR_BACK_OCR / title,
+            "epub_path": out_target if out_target.suffix.lower() == ".epub" else DIR_EPUB / f"{title}.epub",
+            "save_txt_folder": bool(self.adv.get("save_txt_folder", True)),
+            "make_epub": bool(self.adv.get("make_epub", True)),
+            "writing_mode": str(self.adv.get("epub_writing_mode", "horizontal")),
+            "scene_break_style": str(self.adv.get("scene_break_style", "stars")),
+            "epub_design": dict(self.adv),
+        } if is_novel else None
         if self._live_dlg is not None:
+            self._live_dlg.retryPageRequested.connect(self.worker.enqueue_page_retry)
+            self._live_dlg.manualEditRequested.connect(self._on_manual_page_edit)
             self.worker.pages_initialized.connect(self._live_dlg.init_pages)
             self.worker.page_status.connect(self._live_dlg.update_page_status)
             self.worker.page_commands.connect(self._live_dlg.add_page_commands)
@@ -171,6 +186,45 @@ class RunMixin():
         self.worker.finished_ok.connect(self._on_finished)
         self.worker.failed.connect(self._on_failed)
         self.worker.start()
+
+
+    def _on_manual_page_edit(self, page_no: int, edited_text: str):
+        ctx = getattr(self, "_last_novel_export_ctx", None)
+        if not ctx:
+            return
+        backup_dir = ctx["backup_dir"]
+        backup_json = backup_dir / "ocr_backup.json"
+        if not backup_json.is_file():
+            QMessageBox.warning(self, "백업 없음", f"OCR 백업 파일을 찾을 수 없습니다.\n{backup_json}")
+            return
+        try:
+            entries = load_ocr_backup(backup_json)
+            target = next((e for e in entries if int(e.get("page_no", 0)) == int(page_no) and e.get("type") == "text"), None)
+            if target is None:
+                return
+            new_paras = EntryMixin._editable_text_to_paragraphs(edited_text)
+            target["paragraphs"] = new_paras
+            target["ocr_error"] = ""
+            save_ocr_backup(backup_dir, entries)
+            design = EpubDesignConfig.from_dict(ctx["epub_design"] or {})
+            design.writing_mode = ctx["writing_mode"]
+            design.scene_break_style = ctx["scene_break_style"]
+            _, chapters = export_light_novel(
+                DIR_OUT,
+                ctx["book_title"],
+                entries,
+                ctx["epub_path"],
+                ctx["save_txt_folder"],
+                ctx["make_epub"],
+                design,
+            )
+            dlg = getattr(self, "_live_dlg", None)
+            if dlg is not None:
+                dlg.update_page_status(page_no, "성공", "사용자 직접 수정 반영", EntryMixin._paragraphs_to_editable_text(new_paras))
+                dlg.update_chapters([c.title for c in chapters if c.title])
+                dlg.append_log(f"[직접 수정 반영] p{page_no}: 백업 및 EPUB 즉시 반영 완료")
+        except Exception as exc:
+            QMessageBox.critical(self, "수정 반영 오류", str(exc))
 
     def _on_review_needed(self, payload: dict):
         dlg = FailureReviewDialog(payload, self.adv, parent=self)

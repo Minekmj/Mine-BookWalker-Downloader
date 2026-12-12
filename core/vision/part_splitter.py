@@ -22,7 +22,7 @@ def auto_separate_parts(
         return parts
     result: List[SplitPart] = []
     for part in parts:
-        if is_blank_image(part.image):
+        if part.is_blank is True or is_blank_image(part.image):
             result.append(part)
             continue
 

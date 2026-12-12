@@ -1,3 +1,4 @@
+from shiboken6 import isValid
 from pathlib import Path
 from typing import Dict
 
@@ -206,6 +207,22 @@ class SettingsMixin():
         self._schedule_analysis()
         self._refresh_preview()
 
+    def _schedule_gallery_refresh_if_open(self):
+        dlg = getattr(self, "_gallery_dialog", None)
+        if dlg is None or not isValid(dlg) or not dlg.isVisible():
+            return
+        if not hasattr(self, "_gallery_refresh_timer"):
+            from PySide6.QtCore import QTimer
+            self._gallery_refresh_timer = QTimer(self)
+            self._gallery_refresh_timer.setSingleShot(True)
+            self._gallery_refresh_timer.timeout.connect(self._refresh_open_gallery)
+        self._gallery_refresh_timer.start(180)
+
+    def _refresh_open_gallery(self):
+        dlg = getattr(self, "_gallery_dialog", None)
+        if dlg is not None and isValid(dlg) and dlg.isVisible() and self._is_novel() and self._preview_files:
+            self._open_illustration_gallery()
+
     def _on_preprocess_changed(self):
         on = self.chk_split.isChecked()
         self.chk_split_skip_first.setEnabled(on)
@@ -213,6 +230,7 @@ class SettingsMixin():
         self.settingsChanged.emit()
         self._schedule_analysis()
         self._refresh_preview()
+        self._schedule_gallery_refresh_if_open()
 
     def _on_header_opts_changed(self):
         on = self._is_novel() and self.chk_remove_header.isChecked()
@@ -224,6 +242,7 @@ class SettingsMixin():
         self.settingsChanged.emit()
         self._schedule_analysis()
         self._refresh_preview()
+        self._schedule_gallery_refresh_if_open()
 
     def _on_header_spin_changed(self):
         self.preview_widget.set_top_pct(self.spin_header_top.value())

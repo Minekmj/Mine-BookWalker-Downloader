@@ -751,6 +751,11 @@ class ContentCheckWorkerMixin:
 
             if not changed:
                 self.log.emit("Gemini 최종 내용 검수: 적용할 수정 사항이 없습니다.")
+                ordered, chapters, cancelled_rq = self._process_queued_retries(
+                    transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design, checks, content_checks, printed_toc=printed_toc
+                )
+                if cancelled_rq:
+                    return ordered, chapters, True
                 break
             ordered = deduplicate_entries(sorted(ordered, key=lambda entry: int(entry.get("page_no", 0))))
             save_ocr_backup(backup_dir, ordered)
@@ -768,6 +773,212 @@ class ContentCheckWorkerMixin:
 
             if self._cancelled:
                 return ordered, chapters, True
+            ordered, chapters, cancelled_rq = self._process_queued_retries(
+                transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design, checks, content_checks, printed_toc=printed_toc
+            )
+            if cancelled_rq:
+                return ordered, chapters, True
+        return ordered, chapters, False
+
+
+    def _process_queued_retries(self, transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design, checks, content_checks, printed_toc=None):
+        retry_nos = self._pop_queued_retry_pages() if hasattr(self, "_pop_queued_retry_pages") else []
+        if not retry_nos or self._cancelled:
+            return ordered, chapters, False
+        retry_set = set(retry_nos)
+        by_page = {int(entry.get("page_no", 0)): entry for entry in ordered}
+        self.log.emit(f"[재시도 대기열 실행] 대상 페이지: {sorted(retry_set)}")
+        any_changed = False
+
+        if self.opts.gemini_final_review and content_checks:
+            retry_review_pages = []
+            for p_no in sorted(retry_set):
+                entry = by_page.get(p_no)
+                if not entry or entry.get("type") != "text":
+                    continue
+                paras = entry.get("paragraphs", [])
+                text = self._paragraphs_to_editable_text(paras)
+                if not text.strip():
+                    continue
+                has_long_line = any(len(line.strip()) >= 110 for line in text.splitlines())
+                retry_review_pages.append({
+                    "page_no": p_no,
+                    "type": "text",
+                    "needs_paragraph_split": has_long_line,
+                    "lines": self._paragraphs_to_line_dict(paras),
+                    "text": text,
+                })
+
+            if retry_review_pages:
+                batch_size = max(1, int(getattr(self.opts, "gemini_review_batch_size", 15)))
+                est_b = max(1, (len(retry_review_pages) + batch_size - 1) // batch_size)
+                self.progress_stage.emit(f"5/5 재시도 검수 1회 (0/{est_b})")
+                self.progress.emit(0, est_b)
+                proposed = {}
+
+                def _on_rq_prog(done: int, total_b: int):
+                    self.progress_stage.emit(f"5/5 재시도 검수 1회 ({done}/{total_b})")
+                    self.progress.emit(done, total_b)
+                    self._emit_token_usage(transcriber)
+
+                def _collect_rq(batch_data: dict):
+                    for corr in batch_data.get("corrections", []) or []:
+                        if not isinstance(corr, dict):
+                            continue
+                        p_no = int(corr.get("page_no", 0) or 0)
+                        entry = by_page.get(p_no)
+                        if not entry or entry.get("type") != "text":
+                            continue
+                        cmds = corr.get("commands")
+                        if not isinstance(cmds, list) or not cmds:
+                            continue
+                        old_text = self._paragraphs_to_editable_text(entry.get("paragraphs", []))
+                        prev_ent = by_page.get(p_no - 1)
+                        next_ent = by_page.get(p_no + 1)
+                        prev_txt = self._paragraphs_to_editable_text(prev_ent.get("paragraphs", [])) if prev_ent and prev_ent.get("type") == "text" else ""
+                        next_txt = self._paragraphs_to_editable_text(next_ent.get("paragraphs", [])) if next_ent and next_ent.get("type") == "text" else ""
+                        _, test_acts, cmd_errors = apply_review_commands(old_text, cmds, prev_txt, next_txt)
+                        if test_acts and not cmd_errors:
+                            proposed[p_no] = cmds
+
+                try:
+                    transcriber.review_epub_content(
+                        retry_review_pages,
+                        content_checks,
+                        cancelled_fn=lambda: self._cancelled,
+                        max_concurrent=max(1, int(self.opts.gemini_max_concurrent)),
+                        progress_cb=_on_rq_prog,
+                        log_cb=self._log_and_track,
+                        original_loader=original_loader,
+                        batch_size=batch_size,
+                        on_batch_done=_collect_rq,
+                        printed_toc=printed_toc,
+                    )
+                    self._emit_token_usage(transcriber)
+                except InterruptedError:
+                    return ordered, chapters, True
+                except Exception as exc:
+                    self.log.emit(f"[재시도 검수 오류] {exc}")
+
+                if self._cancelled:
+                    return ordered, chapters, True
+
+                plus_ins = {}
+                updated_pages = set()
+                for page_no in sorted(proposed):
+                    cmds = proposed[page_no]
+                    entry = by_page.get(page_no)
+                    if not entry or entry.get("type") != "text":
+                        continue
+                    old_paras = entry.get("paragraphs", [])
+                    old_text = self._paragraphs_to_editable_text(old_paras)
+                    prev_ent = by_page.get(page_no - 1)
+                    next_ent = by_page.get(page_no + 1)
+                    prev_txt = self._paragraphs_to_editable_text(prev_ent.get("paragraphs", [])) if prev_ent and prev_ent.get("type") == "text" else ""
+                    next_txt = self._paragraphs_to_editable_text(next_ent.get("paragraphs", [])) if next_ent and next_ent.get("type") == "text" else ""
+                    new_text, cmd_descs, _ = apply_review_commands(old_text, cmds, prev_txt, next_txt)
+                    if not cmd_descs:
+                        continue
+                    guarded = _prevent_cross_page_completion(old_text, new_text, prev_txt, next_txt)
+                    if guarded != new_text:
+                        new_text = guarded
+                    if not new_text or new_text == old_text.strip():
+                        continue
+                    if not is_safe_content_correction(old_text, new_text):
+                        old_pl = strip_for_diff(old_text)
+                        new_pl = strip_for_diff(new_text)
+                        sim = SequenceMatcher(None, old_pl, new_pl).ratio() * 100.0
+                        decision = self._ask_user_correction_preview({
+                            "page_no": page_no,
+                            "image": original_loader(page_no),
+                            "old_text": old_text,
+                            "new_text": new_text,
+                            "reason": format_commands_ko(cmd_descs),
+                            "similarity": sim,
+                        })
+                        act = decision.get("action", "keep")
+                        if act == "cancel":
+                            self._cancelled = True
+                            return ordered, chapters, True
+                        if act != "apply":
+                            continue
+                        edited = str(decision.get("edited_text", "")).strip()
+                        if edited:
+                            new_text = edited
+
+                    prev_heading_map = {
+                        _plain_key(p.plain_text): (p.is_heading, p.heading_level, p.block_type, p.is_toc_candidate, p.is_bic_candidate, p.is_toc_entry)
+                        for p in old_paras
+                        if p.plain_text.strip()
+                    }
+                    new_paras = self._editable_text_to_paragraphs(new_text)
+                    for np_obj in new_paras:
+                        if np_obj.is_toc_candidate and not np_obj.is_heading:
+                            np_obj.is_heading = True
+                            np_obj.heading_level = 1
+                            np_obj.block_type = "chapter_heading"
+                        elif np_obj.is_bic_candidate and not np_obj.is_heading:
+                            np_obj.is_heading = True
+                            np_obj.heading_level = 2
+                            np_obj.block_type = "divider"
+                        k = _plain_key(np_obj.plain_text)
+                        if k in prev_heading_map:
+                            ih, hl, bt, itc, ibc, ite = prev_heading_map[k]
+                            if ih and not np_obj.is_heading:
+                                np_obj.is_heading = ih
+                                np_obj.heading_level = hl
+                                np_obj.block_type = bt
+                            if itc and not np_obj.is_bic_candidate:
+                                np_obj.is_toc_candidate = True
+                            if ibc and not np_obj.is_toc_candidate:
+                                np_obj.is_bic_candidate = True
+                            if ite:
+                                np_obj.is_toc_entry = True
+                                np_obj.block_type = bt
+                    entry["paragraphs"] = new_paras
+                    entry["ocr_error"] = ""
+                    old_line_map = self._paragraphs_to_line_dict(old_paras)
+                    for act in cmd_descs:
+                        if act[0] == "plus_up":
+                            plus_ins.setdefault(page_no, []).append({"inserted": act[1], "anchor": next(iter(old_line_map.values()), ""), "current": "front"})
+                        elif act[0] == "plus_down":
+                            plus_ins.setdefault(page_no, []).append({"inserted": act[1], "anchor": list(old_line_map.values())[-1] if old_line_map else "", "current": "back"})
+                        elif act[0] == "plus_center_up":
+                            plus_ins.setdefault(page_no, []).append({"inserted": act[2], "anchor": old_line_map.get(act[1], ""), "current": "front"})
+                        elif act[0] == "plus_center":
+                            plus_ins.setdefault(page_no, []).append({"inserted": act[2], "anchor": old_line_map.get(act[1], ""), "current": "back"})
+
+                    any_changed = True
+                    updated_pages.add(page_no)
+                    reason = format_commands_ko(cmd_descs)
+                    msg_ok = f"[재시도 검수 반영] p{page_no}" + (f": {reason}" if reason else "")
+                    self.log.emit(msg_ok)
+                    self.page_commands.emit(page_no, list(cmd_descs))
+                    self.page_status.emit(page_no, "성공", msg_ok, self._paragraphs_to_editable_text(new_paras))
+
+                for p_no in sorted(retry_set - updated_pages):
+                    ent_u = by_page.get(p_no)
+                    if ent_u is not None and ent_u.get("type") == "text":
+                        self.page_status.emit(p_no, "성공", "재시도 검수 완료 (변경 없음)", self._paragraphs_to_editable_text(ent_u.get("paragraphs", [])))
+
+                if any_changed:
+                    ordered = deduplicate_entries(sorted(ordered, key=lambda entry: int(entry.get("page_no", 0))))
+                    save_ocr_backup(backup_dir, ordered)
+                    _, chapters = export_light_novel(DIR_OUT, epub_path.stem, ordered, epub_path, self.opts.save_txt_folder, True, design)
+                    self.chapters_updated.emit([c.title for c in chapters if c.title])
+                    if plus_ins and not self._cancelled:
+                        ordered, chapters, cancelled_pv = self._verify_plus_positions_after_review(
+                            transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design, plus_ins
+                        )
+                        if cancelled_pv:
+                            return ordered, chapters, True
+
+        if (self.opts.gemini_review_toc or self.opts.gemini_review_headings) and not self._cancelled:
+            ordered, chapters = self._reconcile_toc_headings(transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design)
+            ordered, chapters = self._cleanup_duplicate_or_inverted_chapters(transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design)
+            if self._cancelled:
+                return ordered, chapters, True
+
         return ordered, chapters, False
 
     def _vote_minus_deletions_after_review(self, transcriber, approved_map: dict, by_page: dict, original_loader):

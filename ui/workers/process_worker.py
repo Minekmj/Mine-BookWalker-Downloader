@@ -51,6 +51,8 @@ class ProcessWorker(EntryMixin, NovelMixin, ReviewMixin, QThread):
         self._review_event = threading.Event()
         self._review_decision = {}
         self._run_tmp_dir: Optional[Path] = None
+        self._retry_lock = threading.Lock()
+        self._retry_queue: List[int] = []
 
     def _log_and_track(self, msg: str):
         self.log.emit(msg)
@@ -65,6 +67,20 @@ class ProcessWorker(EntryMixin, NovelMixin, ReviewMixin, QThread):
                         self.page_status.emit(int(tok), "에러", msg, "")
             for m_p in re.finditer(r"\bp(\d+)\b", msg):
                 self.page_status.emit(int(m_p.group(1)), "에러", msg, "")
+
+    def enqueue_page_retry(self, page_no: int):
+        p_no = int(page_no)
+        if p_no <= 0:
+            return
+        with self._retry_lock:
+            if p_no not in self._retry_queue:
+                self._retry_queue.append(p_no)
+
+    def _pop_queued_retry_pages(self) -> List[int]:
+        with self._retry_lock:
+            items = list(self._retry_queue)
+            self._retry_queue.clear()
+            return items
 
     def cancel(self):
         self._cancelled = True
@@ -142,7 +158,7 @@ class ProcessWorker(EntryMixin, NovelMixin, ReviewMixin, QThread):
                 resolved_items = []
                 for part_index, part in enumerate(parts):
                     fp = image_fingerprint(part.image)
-                    blank = is_blank_image(part.image)
+                    blank = bool(part.is_blank) if part.is_blank is not None else is_blank_image(part.image)
                     key = f"{path.name}::{part_index}::{fp}"
                     is_illustration = part.is_illustration
                     analysis_reason = part.analysis_reason
@@ -215,6 +231,11 @@ class ProcessWorker(EntryMixin, NovelMixin, ReviewMixin, QThread):
 
                 part_entries = []
                 for part_index, (part, fp, blank, is_illustration, analysis_reason, orig_hdr) in enumerate(expanded_items):
+                    if getattr(part, "side_crop_origin_key", ""):
+                        ov_val_sc, ov_ok_sc = lookup_page_override(overrides, path.name, part_index, fp)
+                        if ov_ok_sc:
+                            is_illustration = bool(ov_val_sc)
+                            analysis_reason = "사용자 지정 삽화" if is_illustration else "사용자 지정 본문"
                     part_path = None
                     img_to_save = part.image
                     hcut_done = bool(part.header_cut_applied)
@@ -292,8 +313,10 @@ class ProcessWorker(EntryMixin, NovelMixin, ReviewMixin, QThread):
                 for path, part_entries in zip(files, results_by_index)
                 for part_index, meta, part_path, fp, blank in part_entries
             ]
-            first_nb_pos = next((i for i, item in enumerate(raw_expanded_parts) if not item[5]), 0)
-            expanded_parts = raw_expanded_parts[first_nb_pos:]
+            expanded_parts = [item for item in raw_expanded_parts if not item[5]]
+            blank_excluded = len(raw_expanded_parts) - len(expanded_parts)
+            if blank_excluded:
+                self.log.emit(f"빈 페이지 {blank_excluded}장 제외")
             results_by_index.clear()
             gc.collect()
             if self.opts.mode == "novel":

@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QDialog,
@@ -127,6 +127,9 @@ class IllustrationGalleryDialog(QDialog):
         self._current_cols = 0
         self._active_page: Tuple[int, int] = (-1, -1)
         self._scanning = False
+        self._relayout_timer = QTimer(self)
+        self._relayout_timer.setSingleShot(True)
+        self._relayout_timer.timeout.connect(lambda: self._relayout_grid(force=True))
 
         self.setWindowTitle("삽화 한번에 보기")
         self.resize(910, 690)
@@ -189,7 +192,7 @@ class IllustrationGalleryDialog(QDialog):
         self._relayout_grid(force=True)
 
         total = len(self._files)
-        remaining = total - len(scanned_files)
+        remaining = sum(1 for i in range(total) if i not in scanned_files)
         if remaining <= 0:
             self._scanning = False
             self._update_status_text()
@@ -262,6 +265,7 @@ class IllustrationGalleryDialog(QDialog):
         card = IllustrationCard(item, self.grid_container)
         card.set_active(key == self._active_page)
         card.clicked.connect(self._on_card_clicked)
+        card.show()
         self._cards_by_key[key] = card
         self._ordered_keys.append(key)
         self._ordered_keys.sort()
@@ -278,12 +282,16 @@ class IllustrationGalleryDialog(QDialog):
         if not force and cols == self._current_cols:
             return
         self._current_cols = cols
-        while self.grid_layout.count():
-            self.grid_layout.takeAt(0)
-        for idx, key in enumerate(self._ordered_keys):
-            card = self._cards_by_key.get(key)
-            if card is not None:
-                self.grid_layout.addWidget(card, idx // cols, idx % cols)
+        self.grid_container.setUpdatesEnabled(False)
+        try:
+            while self.grid_layout.count():
+                self.grid_layout.takeAt(0)
+            for idx, key in enumerate(self._ordered_keys):
+                card = self._cards_by_key.get(key)
+                if card is not None:
+                    self.grid_layout.addWidget(card, idx // cols, idx % cols)
+        finally:
+            self.grid_container.setUpdatesEnabled(True)
 
     def _update_status_text(self):
         count = len(self._ordered_keys)
@@ -308,13 +316,17 @@ class IllustrationGalleryDialog(QDialog):
         if items:
             for item in items:
                 self._upsert_card(item)
-            self._relayout_grid(force=True)
+            if not self._relayout_timer.isActive():
+                self._relayout_timer.start(60)
 
     def _on_scan_finished(self, req_id: int):
         if req_id != self._req_id:
             return
         self._worker = None
         self._scanning = False
+        if self._relayout_timer.isActive():
+            self._relayout_timer.stop()
+        self._relayout_grid(force=True)
         self._update_status_text()
 
     def _on_card_clicked(self, file_idx: int, sub_idx: int):

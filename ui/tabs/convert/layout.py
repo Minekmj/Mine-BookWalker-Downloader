@@ -292,6 +292,7 @@ class LayoutMixin():
         self.preview_widget.cutlineChanged.connect(self._on_preview_cutline_dragged)
         self.preview_widget.sideCropChanged.connect(self._on_preview_side_crop_dragged)
         self.preview_widget.wheelPageChanged.connect(self._on_preview_wheel)
+        self.preview_widget.partClicked.connect(self._on_preview_part_clicked)
         container_grid.addWidget(self.preview_widget, 0, 0)
 
         nav_holder = QWidget()

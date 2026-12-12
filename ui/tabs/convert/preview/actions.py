@@ -213,8 +213,12 @@ class PreviewActionsMixin:
         if checked:
             if saved and len(saved) == 2:
                 self._side_crop_pending = (float(saved[0]), float(saved[1]))
-                if part.side_crop_origin_key and float(saved[1]) > 0.0:
-                    self._cur_sub_idx = max(0, self._cur_sub_idx - 1)
+                if part.side_crop_origin_key:
+                    parts_ok = str(part.side_crop_origin_key).split("::")
+                    if len(parts_ok) >= 2 and parts_ok[1].isdigit():
+                        self._cur_sub_idx = int(parts_ok[1])
+                    elif float(saved[1]) > 0.0:
+                        self._cur_sub_idx = max(0, self._cur_sub_idx - 1)
             else:
                 self._side_crop_pending = (0.0, 0.0)
             self._side_crop_editing = True
@@ -259,8 +263,12 @@ class PreviewActionsMixin:
         key = part.side_crop_origin_key or self._classification_key(self._cur_file_idx, self._cur_sub_idx, part)
         was_split = bool(part.side_crop_origin_key)
         old_saved = self._illust_side_crops.pop(key, None)
-        if was_split and old_saved and len(old_saved) == 2 and float(old_saved[1]) > 0.0:
-            self._cur_sub_idx = max(0, self._cur_sub_idx - 1)
+        if was_split:
+            parts_ok = str(key).split("::")
+            if len(parts_ok) >= 2 and parts_ok[1].isdigit():
+                self._cur_sub_idx = int(parts_ok[1])
+            elif old_saved and len(old_saved) == 2 and float(old_saved[1]) > 0.0:
+                self._cur_sub_idx = max(0, self._cur_sub_idx - 1)
         self.adv["illust_side_crops"] = dict(self._illust_side_crops)
         self._side_crop_pending = (0.0, 0.0)
         self._side_crop_editing = False
