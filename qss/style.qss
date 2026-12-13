@@ -614,3 +614,33 @@ QLabel#folderCoverTitle {
   background: transparent;
   border: none;
 }
+
+QMenu {
+  background-color: #21232c;
+  color: #e4e6eb;
+  border: 1px solid #3e4252;
+  border-radius: 8px;
+  padding: 6px;
+}
+
+QMenu::item {
+  background-color: transparent;
+  color: #e4e6eb;
+  padding: 7px 18px;
+  border-radius: 5px;
+}
+
+QMenu::item:selected {
+  background-color: #363059;
+  color: #f5f3ff;
+}
+
+QMenu::item:disabled {
+  color: #6b7082;
+}
+
+QMenu::separator {
+  height: 1px;
+  background-color: #2e313d;
+  margin: 5px 8px;
+}

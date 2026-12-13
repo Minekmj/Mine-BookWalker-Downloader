@@ -10,6 +10,7 @@ from core.vision.part_splitter import auto_separate_parts
 
 def compute_base_parts(img: Image.Image, is_first_file: bool, is_novel: bool, params: dict) -> List[SplitPart]:
     mode = "novel" if is_novel else "manga"
+    effective_split_large = True if not is_novel else bool(params.get("split_large_images", False))
     parts = resolve_split_pages(
         img=img,
         is_first_file=is_first_file,
@@ -17,7 +18,7 @@ def compute_base_parts(img: Image.Image, is_first_file: bool, is_novel: bool, pa
         split_enabled=params["split_enabled"],
         split_skip_first=params["split_skip_first"],
         split_only_wide=params["split_only_wide"],
-        split_large_images=params["split_large_images"],
+        split_large_images=effective_split_large,
         read_direction=params["read_direction"],
         illust_sensitivity=params["illust_sensitivity"],
         remove_text_header=is_novel and params["remove_text_header"],
@@ -43,7 +44,7 @@ def compute_base_parts(img: Image.Image, is_first_file: bool, is_novel: bool, pa
         header_cut_mode=params.get("header_cut_mode", "auto"),
         trim_before_illust_detect=params.get("trim_before_illust_detect", True),
         white_threshold=params.get("white_threshold", 240),
-        split_large_images=bool(params.get("split_large_images", False)),
+        split_large_images=effective_split_large,
     )
 
 

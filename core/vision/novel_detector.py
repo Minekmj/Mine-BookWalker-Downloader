@@ -1,3 +1,4 @@
+import numpy as np
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -72,11 +73,35 @@ def resolve_split_pages(
     trim_before_illust_detect: bool = True,
     white_threshold: int = 240,
 ) -> List[SplitPart]:
+    def _has_dark_pixel_in_top_band(part_img: Image.Image) -> bool:
+        if header_top_pct <= 0 or part_img.height <= 0 or part_img.width <= 0:
+            return False
+        top_h = max(1, min(part_img.height, int(round(part_img.height * header_top_pct / 100.0))))
+        top_band = part_img.crop((0, 0, part_img.width, top_h))
+        if top_band.mode != "RGB":
+            top_band = top_band.convert("RGB")
+        arr = np.asarray(top_band)
+        return bool(np.any(np.min(arr, axis=2) < white_threshold))
+
     def analyze_single(part_img: Image.Image, is_first: bool) -> SplitPart:
-        if is_blank_image(part_img):
-            return SplitPart(part_img, "빈 페이지", False, "빈 페이지", detected_header_cut_y=0, is_blank=True)
         if mode == "manga":
+            if is_blank_image(part_img):
+                return SplitPart(part_img, "빈 페이지", False, "빈 페이지", detected_header_cut_y=0, is_blank=True)
             return SplitPart(part_img, "만화 이미지", True, "만화 페이지", detected_header_cut_y=0)
+
+        if is_blank_image(part_img):
+            if _has_dark_pixel_in_top_band(part_img):
+                return SplitPart(
+                    part_img,
+                    "단면 이미지" if is_first else "분할 페이지",
+                    False,
+                    "상단 자르기 범위 내 픽셀 감지 -> 본문 페이지",
+                    header_cut_applied=False,
+                    detected_header_cut_y=0 if not is_first else -1,
+                    is_mini_illust=False,
+                    is_blank=False,
+                )
+            return SplitPart(part_img, "빈 페이지", False, "빈 페이지", detected_header_cut_y=0, is_blank=True)
 
         check_img = part_img
         detected_cut_y = 0
@@ -91,13 +116,18 @@ def resolve_split_pages(
                     check_img = part_img.crop((0, cut_y, part_img.width, part_img.height))
 
         if is_blank_image(check_img):
-            top_has_content = False
-            if not is_first and remove_text_header and header_cut_mode != "off" and header_top_pct > 0:
-                top_h = max(1, min(part_img.height, int(round(part_img.height * header_top_pct / 100.0))))
-                top_band = part_img.crop((0, 0, part_img.width, top_h))
-                top_has_content = not is_blank_image(top_band)
-            if not top_has_content:
-                return SplitPart(part_img, "빈 페이지", False, "빈 페이지", detected_header_cut_y=detected_cut_y, is_blank=True)
+            if _has_dark_pixel_in_top_band(part_img):
+                return SplitPart(
+                    part_img,
+                    "단면 이미지" if is_first else "분할 페이지",
+                    False,
+                    "상단 자르기 범위 내 픽셀 감지 -> 본문 페이지",
+                    header_cut_applied=False,
+                    detected_header_cut_y=0 if not is_first else -1,
+                    is_mini_illust=False,
+                    is_blank=False,
+                )
+            return SplitPart(part_img, "빈 페이지", False, "빈 페이지", detected_header_cut_y=detected_cut_y, is_blank=True)
 
         orig_sz = check_img.size
         trimmed_sz = orig_sz

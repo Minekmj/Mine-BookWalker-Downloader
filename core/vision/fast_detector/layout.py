@@ -61,6 +61,103 @@ def _detect_pale_illustration(
     return False, "", soft_ratio, max_area_ratio
 
 
+
+def _is_monochrome_colored_text_page(
+    rgb: Image.Image,
+    orig_size: Optional[Tuple[int, int]] = None,
+) -> bool:
+    w, h = rgb.size
+    if w < 20 or h < 20:
+        return False
+    orig_w, orig_h = orig_size if orig_size else (w, h)
+    scale = min(1.0, 600.0 / max(w, h, orig_w, orig_h))
+    if scale < 1.0:
+        small = rgb.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.Resampling.BILINEAR)
+        s_orig_w = max(1, int(orig_w * scale))
+        s_orig_h = max(1, int(orig_h * scale))
+    else:
+        small = rgb
+        s_orig_w, s_orig_h = orig_w, orig_h
+
+    arr = np.asarray(small)
+    sh, sw = arr.shape[:2]
+    total_px = float(max(1, sh * sw))
+    gray = cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY)
+
+    white_ratio = float(np.mean(gray >= 225))
+    if white_ratio < 0.55:
+        return False
+
+    diff = np.max(arr, axis=2).astype(np.int16) - np.min(arr, axis=2).astype(np.int16)
+    color_mask = diff > 24
+    color_count = int(np.sum(color_mask))
+    if color_count == 0:
+        return False
+
+    hsv = cv2.cvtColor(arr, cv2.COLOR_RGB2HSV)
+    sat_mask = color_mask & (hsv[:, :, 1] > 28) & (hsv[:, :, 2] > 28)
+    sat_count = int(np.sum(sat_mask))
+    if sat_count >= 16:
+        hues = hsv[:, :, 0][sat_mask].astype(np.int16)
+        hist = np.bincount(hues, minlength=180)
+        dom_h = int(np.argmax(hist))
+        dist = np.abs(hues - dom_h)
+        dist = np.minimum(dist, 180 - dist)
+        uniform_ratio = float(np.mean(dist <= 18))
+        if uniform_ratio < 0.78:
+            return False
+
+    fg = ((gray < 215) | color_mask).astype(np.uint8)
+    num_labels, _, stats, _ = cv2.connectedComponentsWithStats(fg, connectivity=8)
+    for idx in range(1, num_labels):
+        cw, ch, carea = int(stats[idx, 2]), int(stats[idx, 3]), int(stats[idx, 4])
+        area_ratio = carea / total_px
+        if area_ratio >= 0.03:
+            return False
+        if cw >= s_orig_w * 0.25 and ch >= s_orig_h * 0.25 and area_ratio >= 0.015:
+            return False
+
+    col_ink = np.sum(fg, axis=0)
+    col_th = max(2, int(s_orig_h * 0.025))
+    max_narrow_w = max(4, int(max(sw, s_orig_w) * 0.12))
+    text_col_groups = 0
+    in_grp = False
+    grp_start = 0
+    for sx in range(sw):
+        if col_ink[sx] >= col_th:
+            if not in_grp:
+                in_grp = True
+                grp_start = sx
+        else:
+            if in_grp:
+                if sx - grp_start <= max_narrow_w:
+                    text_col_groups += 1
+                in_grp = False
+    if in_grp and (sw - grp_start <= max_narrow_w):
+        text_col_groups += 1
+
+    row_ink = np.sum(fg, axis=1)
+    row_th = max(2, int(s_orig_w * 0.025))
+    max_narrow_h = max(4, int(max(sh, s_orig_h) * 0.12))
+    text_row_groups = 0
+    in_r = False
+    r_start = 0
+    for sy in range(sh):
+        if row_ink[sy] >= row_th:
+            if not in_r:
+                in_r = True
+                r_start = sy
+        else:
+            if in_r:
+                if sy - r_start <= max_narrow_h:
+                    text_row_groups += 1
+                in_r = False
+    if in_r and (sh - r_start <= max_narrow_h):
+        text_row_groups += 1
+
+    return (text_col_groups >= 2) or (text_row_groups >= 2)
+
+
 def fast_analyze_page(
     img: Image.Image,
     sensitivity: str = "normal",
@@ -92,6 +189,8 @@ def fast_analyze_page(
                     return True, pale_reason, col_r, max(ink_r, pale_mid), max(blob_r, pale_blob), max(mid_r, pale_mid)
             if is_ill and col_r < 0.06 and _is_chapter_banner_only_page(rgb, orig_size=(orig_w, orig_h)):
                 return False, "본문 텍스트", col_r, ink_r, blob_r, mid_r
+            if is_ill and _is_monochrome_colored_text_page(rgb, orig_size=(orig_w, orig_h)):
+                return False, "본문 텍스트 (컬러 글자)", col_r, ink_r, blob_r, mid_r
             return bool(is_ill), reasons.get(code, "텍스트 추정"), col_r, ink_r, blob_r, mid_r
         except Exception:
             pass
@@ -171,6 +270,8 @@ def fast_analyze_page(
     if has_any_text and not dominant_art_box and not large_drawing_box and max_blob_orig_ratio < 0.10 and color_ratio < 0.10 and not (ink_ratio >= 0.30 and midtone_ratio >= 0.12):
         return False, "본문 텍스트", color_ratio, ink_ratio, largest_blob_ratio, midtone_ratio
     if color_ratio >= th["color_full"] or (color_ratio >= th["color"] and (largest_color_blob >= th["color_blob"] or max_color_orig >= 0.005) and (not has_any_text or color_ratio >= 0.10)):
+        if _is_monochrome_colored_text_page(rgb, orig_size=(orig_w, orig_h)):
+            return False, "본문 텍스트 (컬러 글자)", color_ratio, ink_ratio, largest_blob_ratio, midtone_ratio
         return True, f"컬러 이미지 ({color_ratio*100:.1f}%)", color_ratio, ink_ratio, largest_blob_ratio, midtone_ratio
     if dominant_art_box or large_drawing_box or (not has_any_text and not is_thin_text_strip and largest_blob_ratio >= th["blob"] and max_blob_orig_ratio >= 0.006):
         if color_ratio < 0.06 and _is_chapter_banner_only_page(rgb, orig_size=(orig_w, orig_h)):
@@ -670,6 +771,8 @@ def _refine_vertical_split(
             return None
         if not _check_is_illust_region(ill_slice, w, h, step_y=step_y):
             return None
+        if _is_monochrome_colored_text_page(Image.fromarray(ill_slice), orig_size=(w, max(1, h // step_y))):
+            return None
         return ((ix1, 0, ix2, h), (tx1, 0, tx2, h))
 
     left_cut = _peel_side_text(arr, 0, w, "left", orig_h=h, step_y=step_y)
@@ -695,6 +798,8 @@ def _refine_vertical_split(
     if _has_regular_text_line_pattern(ill_slice, w, h, step_y=step_y):
         return None
     if not _check_is_illust_region(ill_slice, w, h, step_y=step_y):
+        return None
+    if _is_monochrome_colored_text_page(Image.fromarray(ill_slice), orig_size=(w, max(1, h // step_y))):
         return None
     return cand
 

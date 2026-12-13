@@ -2,7 +2,7 @@ from typing import List
 
 from core.vision.fast_detector import fast_detect_header_cut, fast_find_vertical_split
 from core.vision.image_utils import crop_top_bottom_pct, is_blank_image
-from core.vision.novel_detector import SplitPart
+from core.vision.novel_detector import SplitPart, analyze_novel_page
 
 
 def auto_separate_parts(
@@ -47,6 +47,15 @@ def auto_separate_parts(
 
         ill_box, text_box = separated
         ill_img = part.image.crop((ill_box[0], 0, ill_box[2], part.image.height))
+        ill_analysis = analyze_novel_page(
+            ill_img,
+            sensitivity=sensitivity,
+            small_illust=small_illust,
+            orig_size=part.image.size,
+        )
+        if not ill_analysis.is_illustration:
+            result.append(part)
+            continue
         text_img = part.image.crop((text_box[0], 0, text_box[2], part.image.height))
 
         ill_part = SplitPart(

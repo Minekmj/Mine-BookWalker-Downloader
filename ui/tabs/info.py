@@ -2,8 +2,19 @@ from PySide6.QtCore import QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QGroupBox, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
 
-version = "v0.3.0"
+version = "v0.3.1"
 update = """
+__v0.3.1__
+변경
+    * 재시도가 제대로 작동하지 않는 문제 해결
+    * 목차의 파란 텍스트가 삽화로 인식 되는 문제 해결
+    * 만화의 여백이 생기는 문제 해결
+    * 긴 삽화 자르기 옵션이 만화 모드에서 안 보이게 변경
+    
+추가
+    * 만화 표지 자르기 박스 추가
+    * out 폴더 열기 버튼 추가
+
 __v0.3.0__
 변경
     * 검수 과정에서 잘못된 위치에 목차를 삽입하는 문제 수정

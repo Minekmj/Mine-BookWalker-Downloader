@@ -2,11 +2,13 @@ from shiboken6 import isValid
 from pathlib import Path
 from typing import Dict
 
-from PySide6.QtWidgets import QLabel
+from PySide6.QtCore import QUrl
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import QFileDialog, QLabel
 
 from core.vision.image_utils import image_fingerprint, list_images_in_folder
 from core.vision.novel_detector import SplitPart
-from core.config.paths import OUT_IMG
+from core.config.paths import DIR_OUT, OUT_IMG
 from ui.dialogs.folder_select_dialog import FolderSelectDialog
 from ui.dialogs.settings_dialog import AdvancedSettingsDialog
 from ui.workers.preview_worker import FolderModeWorker
@@ -121,6 +123,7 @@ class SettingsMixin():
         self.chk_split_skip_first.setEnabled(on)
         self.chk_split_large.setEnabled(on)
         is_novel = self._is_novel()
+        self.chk_split_large.setVisible(is_novel)
         self.btn_cover_crop.setEnabled(not is_novel and self.chk_cover_crop.isChecked())
         header_on = is_novel and self.chk_remove_header.isChecked()
         self.combo_header_cut.setEnabled(header_on)
@@ -169,9 +172,25 @@ class SettingsMixin():
     def _open_gemini_settings(self):
         self._open_advanced_settings(initial_tab=1)
 
+    def _open_out_folder(self):
+        DIR_OUT.mkdir(parents=True, exist_ok=True)
+        selected, _ = QFileDialog.getOpenFileName(
+            self,
+            "out 폴더 열기",
+            str(DIR_OUT),
+            "PDF / ZIP 파일 (*.pdf *.zip)",
+        )
+        if selected:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(selected))
+
 
     def _is_novel(self) -> bool:
         return self.format_combo.currentData() == "novel"
+
+    def _effective_split_large_images(self) -> bool:
+        if not self._is_novel():
+            return True
+        return self.chk_split_large.isChecked()
 
     def _manga_format(self) -> str:
         return "zip" if self.format_combo.currentData() == "manga_zip" else "pdf"
@@ -179,6 +198,7 @@ class SettingsMixin():
     def _on_mode_changed(self, *_):
         is_novel = self._is_novel()
         self.novel_box.setVisible(is_novel)
+        self.chk_split_large.setVisible(is_novel)
         self.preview_toolbar.setVisible(is_novel)
         self.manga_box.setVisible(not is_novel)
         self.btn_cover_crop.setEnabled(not is_novel and self.chk_cover_crop.isChecked())

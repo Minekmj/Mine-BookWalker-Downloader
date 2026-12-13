@@ -8,6 +8,7 @@ from PySide6.QtGui import QImage
 
 from core.vision.image_utils import (
     crop_normalized_rect,
+    detect_cover_crop_bounds,
     detect_illustration_bounds,
     image_fingerprint,
     is_blank_image,
@@ -627,7 +628,7 @@ class CoverCropWorker(QThread):
             return
         bounds = None
         if self._action_mode == "auto":
-            bounds = detect_illustration_bounds(image, padding_ratio=0.0)
+            bounds = detect_cover_crop_bounds(image)
         if not self._cancelled:
             self.completed.emit(self._request_id, self._action_mode, image, bounds)
 

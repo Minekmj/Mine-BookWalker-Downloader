@@ -426,6 +426,48 @@ class NovelMixin():
         if all_text_targets and not self._cancelled:
             self._review_ocr_anomalies(transcriber, all_text_targets, text_meta, entries_map, failed_pages, ocr_ink_ratios=ocr_ink_ratios, ocr_used_temps=ocr_used_temps)
 
+        queued_ocr_retries = self._pop_queued_retry_pages() if (not self._cancelled and hasattr(self, "_pop_queued_retry_pages")) else []
+        if queued_ocr_retries and not self._cancelled:
+            target_lookup = {p_n: fn_l for p_n, fn_l in all_text_targets}
+            retry_ocr_targets = [(p_n, target_lookup[p_n]) for p_n in queued_ocr_retries if p_n in target_lookup]
+            if retry_ocr_targets:
+                self.log.emit(f"[재시도 대기열 실행 (OCR)] 대상 페이지: {[p_n for p_n, _ in retry_ocr_targets]}")
+                self.progress_stage.emit(f"2/5 재시도 OCR (0/{len(retry_ocr_targets)})")
+                self.progress.emit(0, len(retry_ocr_targets))
+                rq_done = 0
+                def _save_rq_ocr(rq_res):
+                    nonlocal rq_done
+                    for p_no_r, res_r in rq_res.items():
+                        source_name, part_index, part, source_key, _, fp = text_meta[p_no_r]
+                        entries_map[p_no_r] = self._make_text_entry(
+                            p_no_r, source_name, part_index, part, source_key, res_r.paragraphs, fingerprint=fp
+                        )
+                        failed_pages.pop(p_no_r, None)
+                        rq_done += 1
+                        char_cnt = sum(len(pr.plain_text) for pr in res_r.paragraphs)
+                        msg_r = f"재시도 OCR 반영 ({char_cnt}자)"
+                        self.log.emit(f"[재시도 OCR 반영] p{p_no_r}: {char_cnt}자")
+                        self.page_status.emit(p_no_r, "성공", msg_r, self._paragraphs_to_editable_text(res_r.paragraphs))
+                        self.progress_stage.emit(f"2/5 재시도 OCR ({rq_done}/{len(retry_ocr_targets)})")
+                        self.progress.emit(min(len(retry_ocr_targets), rq_done), len(retry_ocr_targets))
+                    save_ocr_backup(backup_dir, [entries_map[index] for index in sorted(entries_map)])
+                    self._emit_token_usage(transcriber)
+                try:
+                    _, rq_failed = transcriber.transcribe_pages_parallel(
+                        retry_ocr_targets,
+                        batch_size=1,
+                        max_concurrent=eff_concurrent,
+                        on_batch_done=_save_rq_ocr,
+                        log_cb=self._log_and_track,
+                        cancelled_fn=lambda: self._cancelled,
+                        skip_on_empty=False,
+                    )
+                    for p_no_f, err_f in rq_failed.items():
+                        self.log.emit(f"[재시도 OCR 실패] p{p_no_f}: {err_f}")
+                        self.page_status.emit(p_no_f, "실패", f"재시도 OCR 실패: {err_f}", "")
+                except InterruptedError:
+                    pass
+
         text_targets.clear()
         all_text_targets.clear()
         text_meta.clear()

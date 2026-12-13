@@ -37,7 +37,7 @@ class PreviewActionsMixin:
             "split_enabled": self.chk_split.isChecked(),
             "split_skip_first": self.chk_split_skip_first.isChecked(),
             "split_only_wide": bool(self.adv.get("split_only_wide", True)),
-            "split_large_images": self.chk_split_large.isChecked(),
+            "split_large_images": self._effective_split_large_images(),
             "auto_separate_disabled": False,
             "no_auto_separate": dict(self._no_auto_separate),
             "read_direction": "RTL",
@@ -81,6 +81,23 @@ class PreviewActionsMixin:
         else:
             key = self._classification_key(self._cur_file_idx, self._cur_sub_idx, part)
             self._classification_overrides[key] = bool(checked)
+            if checked:
+                fname = self._preview_files[self._cur_file_idx].name
+                base_parts = getattr(self, "_analysis_cache", {}).get(self._cur_file_idx) or parts
+                non_blank = [
+                    (idx, bp) for idx, bp in enumerate(base_parts)
+                    if not (bp.is_blank if bp.is_blank is not None else False)
+                ]
+                if len(non_blank) >= 2 and all(
+                    bool(self._classification_overrides.get(
+                        self._classification_key(self._cur_file_idx, idx, bp),
+                        bp.is_illustration,
+                    ))
+                    for idx, bp in non_blank
+                ):
+                    if fname in self._illust_no_merge:
+                        self._illust_no_merge.pop(fname, None)
+                        self.adv["illust_no_merge"] = dict(self._illust_no_merge)
         self.adv["classification_overrides"] = dict(self._classification_overrides)
         if hasattr(self, "_resolved_page_cache"):
             self._resolved_page_cache.pop(self._cur_file_idx, None)
@@ -102,8 +119,31 @@ class PreviewActionsMixin:
         if not self._preview_files or not self._is_novel():
             return
         fname = self._preview_files[self._cur_file_idx].name
+        was_no_merge = bool(self._illust_no_merge.pop(fname, False))
+        self.adv["illust_no_merge"] = dict(self._illust_no_merge)
+        base_parts = getattr(self, "_analysis_cache", {}).get(self._cur_file_idx) or self._current_resolved_parts() or []
+        non_blank = [
+            (idx, bp) for idx, bp in enumerate(base_parts)
+            if not (bp.is_blank if bp.is_blank is not None else False)
+        ]
+        all_illust = len(non_blank) >= 2 and all(
+            bool(self._classification_overrides.get(
+                self._classification_key(self._cur_file_idx, idx, bp),
+                bp.is_illustration,
+            ))
+            for idx, bp in non_blank
+        )
+        if was_no_merge and all_illust:
+            if hasattr(self, "_resolved_page_cache"):
+                self._resolved_page_cache.pop(self._cur_file_idx, None)
+            self.settingsChanged.emit()
+            self._cur_sub_idx = 0
+            self._refresh_preview()
+            return
         self._no_auto_separate[fname] = True
         self.adv["no_auto_separate"] = dict(self._no_auto_separate)
+        if hasattr(self, "_resolved_page_cache"):
+            self._resolved_page_cache.pop(self._cur_file_idx, None)
         self.settingsChanged.emit()
         self._cur_sub_idx = 0
         self._restart_analysis()
@@ -141,7 +181,7 @@ class PreviewActionsMixin:
         if not self._preview_files or image is None:
             return
         if action_mode == "select":
-            dialog = CoverCropDialog(image, self)
+            dialog = CoverCropDialog(image, self, initial_rect=self._cover_crop_rect)
             if dialog.exec():
                 self._cover_crop_rect = tuple(dialog.selected_rect)
                 self.chk_cover_crop.blockSignals(True)

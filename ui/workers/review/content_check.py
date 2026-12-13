@@ -789,6 +789,59 @@ class ContentCheckWorkerMixin:
         by_page = {int(entry.get("page_no", 0)): entry for entry in ordered}
         self.log.emit(f"[재시도 대기열 실행] 대상 페이지: {sorted(retry_set)}")
         any_changed = False
+        ocr_updated_pages = set()
+
+        ocr_retry_targets = []
+        for p_no in sorted(retry_set):
+            entry = by_page.get(p_no)
+            if not entry or entry.get("type") != "text":
+                continue
+            img = original_loader(p_no) if original_loader else None
+            if img is not None:
+                ocr_retry_targets.append((p_no, img))
+
+        if ocr_retry_targets and not self._cancelled:
+            self.progress_stage.emit(f"5/5 재시도 OCR (0/{len(ocr_retry_targets)})")
+            self.progress.emit(0, len(ocr_retry_targets))
+            rq_ocr_done = 0
+            def _on_rq_ocr_batch(batch_res):
+                nonlocal any_changed, rq_ocr_done
+                for p_no_r, res_r in batch_res.items():
+                    ent_r = by_page.get(p_no_r)
+                    if ent_r is None:
+                        continue
+                    ent_r["paragraphs"] = res_r.paragraphs
+                    ent_r["ocr_error"] = ""
+                    any_changed = True
+                    ocr_updated_pages.add(p_no_r)
+                    rq_ocr_done += 1
+                    char_cnt = sum(len(pr.plain_text) for pr in res_r.paragraphs)
+                    msg_r = f"재시도 OCR 반영 ({char_cnt}자)"
+                    self.log.emit(f"[재시도 OCR 반영] p{p_no_r}: {char_cnt}자")
+                    self.page_status.emit(p_no_r, "성공", msg_r, self._paragraphs_to_editable_text(res_r.paragraphs))
+                    self.progress_stage.emit(f"5/5 재시도 OCR ({rq_ocr_done}/{len(ocr_retry_targets)})")
+                    self.progress.emit(min(len(ocr_retry_targets), rq_ocr_done), len(ocr_retry_targets))
+                self._emit_token_usage(transcriber)
+            try:
+                _, rq_ocr_failed = transcriber.transcribe_pages_parallel(
+                    ocr_retry_targets,
+                    batch_size=1,
+                    max_concurrent=max(1, int(self.opts.gemini_max_concurrent)),
+                    on_batch_done=_on_rq_ocr_batch,
+                    log_cb=self._log_and_track,
+                    cancelled_fn=lambda: self._cancelled,
+                    skip_on_empty=False,
+                )
+                for p_no_f, err_f in rq_ocr_failed.items():
+                    self.log.emit(f"[재시도 OCR 실패] p{p_no_f}: {err_f}")
+                    self.page_status.emit(p_no_f, "실패", f"재시도 OCR 실패: {err_f}", "")
+            except InterruptedError:
+                return ordered, chapters, True
+            except Exception as exc:
+                self.log.emit(f"[재시도 OCR 오류] {exc}")
+
+        if self._cancelled:
+            return ordered, chapters, True
 
         if self.opts.gemini_final_review and content_checks:
             retry_review_pages = []
@@ -956,22 +1009,28 @@ class ContentCheckWorkerMixin:
                     self.page_commands.emit(page_no, list(cmd_descs))
                     self.page_status.emit(page_no, "성공", msg_ok, self._paragraphs_to_editable_text(new_paras))
 
-                for p_no in sorted(retry_set - updated_pages):
+                for p_no in sorted(retry_set - updated_pages - ocr_updated_pages):
                     ent_u = by_page.get(p_no)
                     if ent_u is not None and ent_u.get("type") == "text":
                         self.page_status.emit(p_no, "성공", "재시도 검수 완료 (변경 없음)", self._paragraphs_to_editable_text(ent_u.get("paragraphs", [])))
 
-                if any_changed:
+                if any_changed and plus_ins and not self._cancelled:
                     ordered = deduplicate_entries(sorted(ordered, key=lambda entry: int(entry.get("page_no", 0))))
                     save_ocr_backup(backup_dir, ordered)
-                    _, chapters = export_light_novel(DIR_OUT, epub_path.stem, ordered, epub_path, self.opts.save_txt_folder, True, design)
+                    _, chapters = export_light_novel(DIR_OUT, epub_path.stem, ordered, epub_path, self.opts.save_txt_folder, self.opts.make_epub, design)
                     self.chapters_updated.emit([c.title for c in chapters if c.title])
-                    if plus_ins and not self._cancelled:
-                        ordered, chapters, cancelled_pv = self._verify_plus_positions_after_review(
-                            transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design, plus_ins
-                        )
-                        if cancelled_pv:
-                            return ordered, chapters, True
+                    ordered, chapters, cancelled_pv = self._verify_plus_positions_after_review(
+                        transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design, plus_ins
+                    )
+                    if cancelled_pv:
+                        return ordered, chapters, True
+
+        if any_changed:
+            ordered = deduplicate_entries(sorted(ordered, key=lambda entry: int(entry.get("page_no", 0))))
+            save_ocr_backup(backup_dir, ordered)
+            _, chapters = export_light_novel(DIR_OUT, epub_path.stem, ordered, epub_path, self.opts.save_txt_folder, self.opts.make_epub, design)
+            self.chapters_updated.emit([c.title for c in chapters if c.title])
+            self.log.emit("[재시도 대기열 반영 완료] 백업 및 EPUB 재생성 완료")
 
         if (self.opts.gemini_review_toc or self.opts.gemini_review_headings) and not self._cancelled:
             ordered, chapters = self._reconcile_toc_headings(transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design)

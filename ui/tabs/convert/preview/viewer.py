@@ -183,7 +183,7 @@ class PreviewViewerMixin:
             self.chk_preview_illust_trim.blockSignals(False)
             self.chk_preview_illust_trim.setVisible(True)
             self.btn_preview_unmerge.setVisible(part.split_note == "양면 삽화 병합")
-            self.btn_preview_merge.setVisible(part.split_note.startswith("본문·삽화 분할"))
+            self.btn_preview_merge.setVisible(part.split_note.startswith("본문·삽화 분할") or (part.split_note == "양면 분할" and len(parts) >= 2))
 
             key = part.side_crop_origin_key or self._classification_key(file_idx, sub_idx, part)
             saved_crop = self._illust_side_crops.get(key)
@@ -215,7 +215,7 @@ class PreviewViewerMixin:
         else:
             self.chk_preview_illust_trim.setVisible(False)
             self.btn_preview_unmerge.setVisible(False)
-            self.btn_preview_merge.setVisible(part.split_note.startswith("본문·삽화 분할"))
+            self.btn_preview_merge.setVisible(part.split_note.startswith("본문·삽화 분할") or (part.split_note == "양면 분할" and len(parts) >= 2))
             self._hide_side_crop_controls()
             self.preview_widget.set_hover_only(False)
             show_cut = self.chk_remove_header.isChecked() and str(self.combo_header_cut.currentData()) != "off" and not part.header_cut_applied
@@ -339,7 +339,7 @@ class PreviewViewerMixin:
             "is_novel": self._is_novel(),
             "analysis_params": self._analysis_params(),
             "render_params": self._render_params(),
-            "split_large_images": self.chk_split_large.isChecked(),
+            "split_large_images": self._effective_split_large_images(),
             "cover_crop_enabled": self.chk_cover_crop.isChecked(),
             "cover_crop_rect": self._cover_crop_rect,
             "classification_overrides": dict(self._classification_overrides),

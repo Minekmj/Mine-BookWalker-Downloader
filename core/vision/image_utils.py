@@ -274,6 +274,51 @@ def detect_illustration_bounds(img: Image.Image, padding_ratio: float = 0.006):
     return fast_detect_illustration_bounds(img, padding_ratio=padding_ratio)
 
 
+def detect_cover_crop_bounds(img: Image.Image) -> Tuple[int, int, int, int]:
+    rgb = img if img.mode == "RGB" else img.convert("RGB")
+    w, h = rgb.size
+    if w < 20 or h < 20:
+        return (0, 0, w, h)
+    bx1, by1, bx2, by2 = detect_illustration_bounds(rgb, padding_ratio=0.0)
+    sub = rgb.crop((bx1, by1, bx2, by2))
+    tx1, ty1, tx2, ty2 = fast_trim_bounds(sub, white_threshold=238, noise_ratio=0.002, padding=0)
+    x1, y1, x2, y2 = bx1 + tx1, by1 + ty1, bx1 + tx2, by1 + ty2
+    sub2 = rgb.crop((x1, y1, x2, y2))
+    arr = np.asarray(sub2)
+    sh2, sw2 = arr.shape[:2]
+    if sw2 >= 20 and sh2 >= 20:
+        is_white = np.min(arr, axis=2) >= 236
+        sx1, sy1, sx2, sy2 = 0, 0, sw2, sh2
+        max_y_shave = max(48, sh2 // 8)
+        max_x_shave = max(48, sw2 // 8)
+        for _ in range(min(max_y_shave, sh2 - 20)):
+            if float(np.mean(is_white[sy1, sx1:sx2])) >= 0.975:
+                sy1 += 1
+            else:
+                break
+        for _ in range(min(max_y_shave, (sy2 - sy1) - 20)):
+            if float(np.mean(is_white[sy2 - 1, sx1:sx2])) >= 0.975:
+                sy2 -= 1
+            else:
+                break
+        for _ in range(min(max_x_shave, (sx2 - sx1) - 20)):
+            if float(np.mean(is_white[sy1:sy2, sx1])) >= 0.975:
+                sx1 += 1
+            else:
+                break
+        for _ in range(min(max_x_shave, (sx2 - sx1) - 20)):
+            if float(np.mean(is_white[sy1:sy2, sx2 - 1])) >= 0.975:
+                sx2 -= 1
+            else:
+                break
+        x1, y1, x2, y2 = x1 + sx1, y1 + sy1, x1 + sx2, y1 + sy2
+    x1 = max(0, min(w - 1, x1))
+    y1 = max(0, min(h - 1, y1))
+    x2 = max(x1 + 1, min(w, x2))
+    y2 = max(y1 + 1, min(h, y2))
+    return (x1, y1, x2, y2)
+
+
 def crop_illustration_bounds(img: Image.Image, padding_ratio: float = 0.006) -> Image.Image:
     rgb = img if img.mode == "RGB" else img.convert("RGB")
     bounds = detect_illustration_bounds(rgb, padding_ratio)

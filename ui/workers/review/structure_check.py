@@ -30,6 +30,12 @@ class StructureCheckWorkerMixin:
         ]
         if not self.opts.gemini_final_review:
             self.log.emit("Gemini 최종 검수가 설정에서 비활성화되어 있습니다.")
+            if not self._cancelled and hasattr(self, "_process_queued_retries"):
+                ordered, chapters, _ = self._process_queued_retries(
+                    transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design, checks, [],
+                    printed_toc=[t[0] for t in _collect_printed_toc_titles(ordered)],
+                )
+                entries[:] = ordered
             return
         toc_enabled = bool(self.opts.gemini_review_illust_toc and (self.opts.gemini_review_toc or self.opts.gemini_review_headings))
         reconcile_enabled = bool(self.opts.gemini_review_toc or self.opts.gemini_review_headings)

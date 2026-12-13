@@ -456,6 +456,7 @@ class _PageCompareDialog(QDialog):
         self.new_stack = QStackedWidget()
         self.edit_new = _DiffTextEdit(new_text or "(없음)")
         self.edit_new.setReadOnly(self._is_running or self._is_illustration)
+        self.edit_new.textChanged.connect(self._on_new_text_changed)
         _SmoothWheelFilter(self.edit_new, self)
         self.vert_new = VerticalTextView()
         self.new_stack.addWidget(self.edit_new)
@@ -556,12 +557,48 @@ class _PageCompareDialog(QDialog):
         self.lbl_action_status.setText("현재 작업이 끝나면 재시도 목록에서 실행됩니다.")
         self.retryRequested.emit(self._page_no)
 
+    def set_running(self, running: bool):
+        self._is_running = bool(running)
+        can_edit = (not self._is_running) and (not self._is_illustration)
+        self.edit_new.setReadOnly(not can_edit)
+        self.btn_edit.setEnabled(can_edit)
+        self.btn_edit.setToolTip("모든 작업이 완료된 후 사용할 수 있습니다." if self._is_running else "")
+        self.btn_retry.setEnabled(self._is_running and (not self._is_illustration) and (not self._retry_queued))
+        if not self._is_running:
+            self.btn_retry.setToolTip("변환 진행 중에만 예약할 수 있습니다.")
+        else:
+            self.btn_retry.setToolTip("")
+
+    def _on_new_text_changed(self):
+        if not hasattr(self, "btn_edit") or self._is_running or self._is_illustration:
+            return
+        cur = self.edit_new.toPlainText()
+        if cur == "(없음)":
+            cur = ""
+        if cur != self._current_text:
+            self.btn_edit.setText("수정 반영")
+        else:
+            self.btn_edit.setText("수정하기")
+
     def _on_edit_clicked(self):
         if self._is_running or self._is_illustration:
             return
+        if self.chk_vertical_text.isChecked():
+            self.chk_vertical_text.setChecked(False)
+            self.edit_new.setReadOnly(False)
+            self.edit_new.setFocus()
+            self.btn_edit.setText("수정 반영")
+            self.lbl_action_status.setText("가로 편집 모드로 전환했습니다. 텍스트 수정 후 '수정 반영'을 누르세요.")
+            return
+        self.edit_new.setReadOnly(False)
         edited = self.edit_new.toPlainText()
         if edited == "(없음)":
             edited = ""
+        if edited == self._current_text:
+            self.edit_new.setFocus()
+            self.btn_edit.setText("수정 반영")
+            self.lbl_action_status.setText("우측 텍스트를 직접 수정한 뒤 '수정 반영'을 누르세요.")
+            return
         self._history.append({
             "stage": "직접 수정",
             "before": self._current_text,
@@ -578,6 +615,7 @@ class _PageCompareDialog(QDialog):
         self.edit_old.setPlainText(self._initial_text or "(없음)")
         if self._initial_text and self._current_text:
             self._apply_diff_highlights(self._initial_text, self._current_text)
+        self.btn_edit.setText("수정하기")
         self.lbl_action_status.setText("수정 사항이 백업 및 EPUB에 즉시 반영되었습니다.")
         self.editApplied.emit(self._page_no, edited)
 
@@ -914,9 +952,17 @@ class _PageCardWidget(QFrame):
         if status:
             self.status = status
             if status == "성공":
-                self.retry_queued = False
-                self.lbl_status.setText("")
-                self.lbl_status.setVisible(False)
+                is_retry_done = any(tok in (log_line or "") for tok in ("재시도 OCR", "재시도 검수", "사용자 직접 수정"))
+                if self.retry_queued and not is_retry_done:
+                    color = _STATUS_COLORS.get("재시도 대기", "#facc15")
+                    self.status = "재시도 대기"
+                    self.lbl_status.setText("재시도 대기")
+                    self.lbl_status.setStyleSheet(f"color:{color}; font-weight:600; font-size:12px;")
+                    self.lbl_status.setVisible(True)
+                else:
+                    self.retry_queued = False
+                    self.lbl_status.setText("")
+                    self.lbl_status.setVisible(False)
                 self._visible_logs = [
                     l for l in self._visible_logs
                     if not any(tok in l for tok in ("요청 오류", "오류", "503", "504", "429", "UNAVAILABLE", "DEADLINE_EXCEEDED"))
@@ -993,6 +1039,8 @@ class _PageCardWidget(QFrame):
         )
         dlg.retryRequested.connect(self._on_dlg_retry)
         dlg.editApplied.connect(self._on_dlg_edit)
+        if hasattr(self, "_running_changed_signal") and self._running_changed_signal is not None:
+            self._running_changed_signal.connect(dlg.set_running)
         dlg.exec()
 
     def _on_dlg_retry(self, page_no: int):
@@ -1010,6 +1058,7 @@ class _PageCardWidget(QFrame):
 class LiveProgressDialog(QDialog):
     retryPageRequested = Signal(int)
     manualEditRequested = Signal(int, str)
+    runningChanged = Signal(bool)
 
     def __init__(self, title: str = "진행 현황", parent=None):
         super().__init__(parent, Qt.WindowType.Window)
@@ -1100,6 +1149,7 @@ class LiveProgressDialog(QDialog):
 
     def set_running(self, running: bool):
         self._running = bool(running)
+        self.runningChanged.emit(self._running)
 
     def force_close(self):
         self._running = False
@@ -1159,6 +1209,7 @@ class LiveProgressDialog(QDialog):
             card = _PageCardWidget(p_no, is_ill, img_path, self.cards_container, page_label=p_lbl)
             card._is_running_ref = lambda: self._running
             card._current_stage_ref = lambda: self._current_stage
+            card._running_changed_signal = self.runningChanged
             card.retryRequested.connect(self.retryPageRequested)
             card.editApplied.connect(self.manualEditRequested)
             self._cards[p_no] = card
