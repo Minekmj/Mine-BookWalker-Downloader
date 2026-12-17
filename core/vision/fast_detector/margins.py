@@ -132,3 +132,79 @@ def fast_detect_header_cut(img: Image.Image, top_pct: float) -> int:
             res = band_h
         return res
     return 0
+
+
+def fast_should_skip_trim_hollow_rect(
+    img: Image.Image,
+    bounds: Tuple[int, int, int, int],
+    white_threshold: int = 240,
+) -> bool:
+    w, h = img.size
+    if w < 20 or h < 20:
+        return False
+    x1, y1, x2, y2 = [int(v) for v in bounds]
+    x1 = max(0, min(w, x1))
+    y1 = max(0, min(h, y1))
+    x2 = max(x1, min(w, x2))
+    y2 = max(y1, min(h, y2))
+    kw, kh = x2 - x1, y2 - y1
+    if kw < 10 or kh < 10:
+        return False
+    if 1.0 - (kw * kh) / float(w * h) < 0.60:
+        return False
+    rgb = ensure_rgb(img)
+    if c_margins is not None and hasattr(c_margins, "should_skip_trim_hollow_rect"):
+        try:
+            return bool(
+                c_margins.should_skip_trim_hollow_rect(
+                    rgb.tobytes(), w, h, x1, y1, x2, y2, int(white_threshold)
+                )
+            )
+        except Exception:
+            pass
+    arr = np.asarray(rgb)
+    is_white = np.min(arr, axis=2) >= white_threshold
+    ix1, ix2 = x1 + kw // 5, x2 - kw // 5
+    iy1, iy2 = y1 + kh // 5, y2 - kh // 5
+    if ix2 <= ix1:
+        ix1, ix2 = x1, x2
+    if iy2 <= iy1:
+        iy1, iy2 = y1, y2
+    inner = is_white[iy1:iy2, ix1:ix2]
+    inner_empty_ratio = float(np.mean(inner)) if inner.size else 0.0
+    left_gap = float(x1)
+    right_gap = float(w - x2)
+    top_gap = float(y1)
+    bottom_gap = float(h - y2)
+    mean_gap_x = (left_gap + right_gap) * 0.5
+    mean_gap_y = (top_gap + bottom_gap) * 0.5
+    skew_x = abs(left_gap - right_gap) / mean_gap_x if mean_gap_x > 1.0 else 0.0
+    skew_y = abs(top_gap - bottom_gap) / mean_gap_y if mean_gap_y > 1.0 else 0.0
+    box_centered = (skew_x <= 0.35 and skew_y <= 0.35)
+    box_non_white = ~is_white[y1:y2, x1:x2]
+    bx_pad = max(2, kw // 10)
+    by_pad = max(2, kh // 10)
+    border_mask = np.ones((kh, kw), dtype=bool)
+    if kh > 2 * by_pad and kw > 2 * bx_pad:
+        border_mask[by_pad:kh - by_pad, bx_pad:kw - bx_pad] = False
+    border_ink_ratio = float(np.mean(box_non_white[border_mask])) if np.any(border_mask) else 0.0
+    if inner_empty_ratio >= 0.70 and border_ink_ratio >= 0.05:
+        ys, xs = np.nonzero(inner)
+        if xs.size > 0:
+            ecx = ix1 + float(np.mean(xs))
+            ecy = iy1 + float(np.mean(ys))
+        else:
+            ecx, ecy = w * 0.5, h * 0.5
+        off_x = abs(ecx - w * 0.5) / (w * 0.5)
+        off_y = abs(ecy - h * 0.5) / (h * 0.5)
+        avg_skew = (skew_x + skew_y) * 0.5
+        avg_off = (off_x + off_y) * 0.5
+        is_skewed = (
+            (skew_x > 0.5 and skew_x > avg_skew)
+            or (skew_y > 0.5 and skew_y > avg_skew)
+            or (off_x > 0.18 and off_x > avg_off)
+            or (off_y > 0.18 and off_y > avg_off)
+            or (avg_skew > 0.65)
+        )
+        return not is_skewed
+    return box_centered

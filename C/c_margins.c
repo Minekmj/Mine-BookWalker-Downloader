@@ -450,10 +450,141 @@ static PyObject *py_has_center_gutter_fast(PyObject *self, PyObject *args) {
     return PyBool_FromLong(found);
 }
 
+
+static PyObject *py_should_skip_trim_hollow_rect(PyObject *self, PyObject *args) {
+    Py_buffer view;
+    int w, h, x1, y1, x2, y2, th;
+
+    if (!PyArg_ParseTuple(args, "y*iiiiiii", &view, &w, &h, &x1, &y1, &x2, &y2, &th)) {
+        return NULL;
+    }
+
+    if (!PyBuffer_IsContiguous(&view, 'C')) {
+        PyBuffer_Release(&view);
+        PyErr_SetString(PyExc_ValueError, "Buffer must be C-contiguous");
+        return NULL;
+    }
+
+    if (w < 20 || h < 20 || view.len < (Py_ssize_t)w * h * 3) {
+        PyBuffer_Release(&view);
+        Py_RETURN_FALSE;
+    }
+
+    if (x1 < 0) x1 = 0;
+    if (y1 < 0) y1 = 0;
+    if (x2 > w) x2 = w;
+    if (y2 > h) y2 = h;
+
+    int kw = x2 - x1;
+    int kh = y2 - y1;
+    if (kw < 10 || kh < 10) {
+        PyBuffer_Release(&view);
+        Py_RETURN_FALSE;
+    }
+
+    double orig_area = (double)w * (double)h;
+    double kept_area = (double)kw * (double)kh;
+    double removed_ratio = 1.0 - (kept_area / orig_area);
+    if (removed_ratio < 0.60) {
+        PyBuffer_Release(&view);
+        Py_RETURN_FALSE;
+    }
+
+    const unsigned char *data = (const unsigned char *)view.buf;
+    int skip = 0;
+
+    Py_BEGIN_ALLOW_THREADS
+    int step_x = imax(1, kw / 64);
+    int step_y = imax(1, kh / 64);
+    int inner_x1 = x1 + kw / 5;
+    int inner_x2 = x2 - kw / 5;
+    int inner_y1 = y1 + kh / 5;
+    int inner_y2 = y2 - kh / 5;
+    if (inner_x2 <= inner_x1) { inner_x1 = x1; inner_x2 = x2; }
+    if (inner_y2 <= inner_y1) { inner_y1 = y1; inner_y2 = y2; }
+
+    long long inner_total = 0;
+    long long inner_empty = 0;
+    long long empty_sum_x = 0;
+    long long empty_sum_y = 0;
+
+    for (int y = inner_y1; y < inner_y2; y += step_y) {
+        const unsigned char *row = data + (size_t)y * (size_t)w * 3;
+        for (int x = inner_x1; x < inner_x2; x += step_x) {
+            const unsigned char *px = row + (size_t)x * 3;
+            inner_total++;
+            if (is_white_pixel(px, th)) {
+                inner_empty++;
+                empty_sum_x += x;
+                empty_sum_y += y;
+            }
+        }
+    }
+
+    long long border_total = 0;
+    long long border_ink = 0;
+    int bx_pad = imax(2, kw / 10);
+    int by_pad = imax(2, kh / 10);
+    for (int y = y1; y < y2; y += step_y) {
+        const unsigned char *row = data + (size_t)y * (size_t)w * 3;
+        int is_top_or_bot = (y < y1 + by_pad) || (y >= y2 - by_pad);
+        for (int x = x1; x < x2; x += step_x) {
+            if (!is_top_or_bot && x >= x1 + bx_pad && x < x2 - bx_pad) {
+                continue;
+            }
+            const unsigned char *px = row + (size_t)x * 3;
+            border_total++;
+            if (!is_white_pixel(px, th)) {
+                border_ink++;
+            }
+        }
+    }
+
+    double inner_empty_ratio = inner_total > 0 ? (double)inner_empty / (double)inner_total : 0.0;
+    double border_ink_ratio = border_total > 0 ? (double)border_ink / (double)border_total : 0.0;
+
+    {
+        double left_gap = (double)x1;
+        double right_gap = (double)(w - x2);
+        double top_gap = (double)y1;
+        double bottom_gap = (double)(h - y2);
+        double mean_gap_x = (left_gap + right_gap) * 0.5;
+        double mean_gap_y = (top_gap + bottom_gap) * 0.5;
+
+        double max_gap_skew_x = mean_gap_x > 1.0 ? fabs(left_gap - right_gap) / mean_gap_x : 0.0;
+        double max_gap_skew_y = mean_gap_y > 1.0 ? fabs(top_gap - bottom_gap) / mean_gap_y : 0.0;
+        double box_centered = (max_gap_skew_x <= 0.35 && max_gap_skew_y <= 0.35);
+
+        if (inner_empty_ratio >= 0.70 && border_ink_ratio >= 0.05) {
+            double empty_cx = inner_empty > 0 ? (double)empty_sum_x / (double)inner_empty : (double)w * 0.5;
+            double empty_cy = inner_empty > 0 ? (double)empty_sum_y / (double)inner_empty : (double)h * 0.5;
+            double offset_x = fabs(empty_cx - (double)w * 0.5) / ((double)w * 0.5);
+            double offset_y = fabs(empty_cy - (double)h * 0.5) / ((double)h * 0.5);
+            double avg_gap_skew = (max_gap_skew_x + max_gap_skew_y) * 0.5;
+            double avg_offset = (offset_x + offset_y) * 0.5;
+            int is_skewed = (max_gap_skew_x > 0.5 && max_gap_skew_x > avg_gap_skew) ||
+                            (max_gap_skew_y > 0.5 && max_gap_skew_y > avg_gap_skew) ||
+                            (offset_x > 0.18 && offset_x > avg_offset) ||
+                            (offset_y > 0.18 && offset_y > avg_offset) ||
+                            (avg_gap_skew > 0.65);
+            if (!is_skewed) {
+                skip = 1;
+            }
+        } else if (box_centered) {
+            skip = 1;
+        }
+    }
+    Py_END_ALLOW_THREADS
+
+    PyBuffer_Release(&view);
+    return PyBool_FromLong(skip);
+}
+
 static PyMethodDef MarginsMethods[] = {
     {"is_blank_fast", py_is_blank_fast, METH_VARARGS, NULL},
     {"find_trim_bounds", py_find_trim_bounds, METH_VARARGS, NULL},
     {"has_center_gutter_fast", py_has_center_gutter_fast, METH_VARARGS, NULL},
+    {"should_skip_trim_hollow_rect", py_should_skip_trim_hollow_rect, METH_VARARGS, NULL},
     {NULL, NULL, 0, NULL}
 };
 

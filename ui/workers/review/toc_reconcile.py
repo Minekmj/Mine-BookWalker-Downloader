@@ -195,6 +195,8 @@ class TocReconcileWorkerMixin:
                 old_tagged = self._paragraphs_to_editable_text([target_p])
                 was_title = target_p.is_toc_candidate
                 was_bic = target_p.is_bic_candidate
+                if was_bic and level == 1:
+                    level = 2
                 target_p.is_toc_entry = False
                 target_p.is_scene_break = False
                 target_p.is_heading = True

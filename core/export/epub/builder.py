@@ -30,6 +30,40 @@ def _extract_cover(chapters: List[EpubChapter], cfg: EpubDesignConfig):
     return has_cover, cover_item, chapters
 
 
+
+def _split_chapters_by_illustration(chapters: List[EpubChapter]) -> List[EpubChapter]:
+    result: List[EpubChapter] = []
+    for chapter in chapters:
+        items = chapter.items
+        if not any(item.get("type") == "illustration" for item in items):
+            result.append(chapter)
+            continue
+        buf: List = []
+        used_title = False
+        for item in items:
+            if item.get("type") == "illustration":
+                if buf:
+                    if not used_title:
+                        result.append(EpubChapter(chapter.title, buf, hide_heading=chapter.hide_heading))
+                        used_title = True
+                    else:
+                        result.append(EpubChapter("", buf, hide_heading=True))
+                    buf = []
+                if not used_title and chapter.hide_heading:
+                    result.append(EpubChapter(chapter.title, [item], hide_heading=True))
+                    used_title = True
+                else:
+                    result.append(EpubChapter("", [item], hide_heading=True))
+            else:
+                buf.append(item)
+        if buf:
+            if not used_title:
+                result.append(EpubChapter(chapter.title, buf, hide_heading=chapter.hide_heading))
+            else:
+                result.append(EpubChapter("", buf, hide_heading=True))
+    return result
+
+
 def build_epub(epub_path: Path, book_title: str, chapters: List[EpubChapter], design: Optional[EpubDesignConfig] = None):
     epub_path.parent.mkdir(parents=True, exist_ok=True)
     cfg = design or EpubDesignConfig()
@@ -39,6 +73,8 @@ def build_epub(epub_path: Path, book_title: str, chapters: List[EpubChapter], de
     chapters = [EpubChapter(chapter.title or "", list(chapter.items), hide_heading=chapter.hide_heading) for chapter in chapters]
     chapters = [chapter for chapter in chapters if chapter.items]
     has_cover, cover_item, chapters = _extract_cover(chapters, cfg)
+    if cfg.illust_separate_page:
+        chapters = _split_chapters_by_illustration(chapters)
 
     chapter_info = []
     title_targets = {}

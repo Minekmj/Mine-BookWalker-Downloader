@@ -1,3 +1,4 @@
+from collections import OrderedDict
 import hashlib
 import json
 from pathlib import Path
@@ -13,6 +14,7 @@ from ui.workers.analysis_worker import PageAnalysisWorker
 from PIL import Image
 from ui.workers.preview_worker import (
     build_gallery_items_for_parts,
+    PreviewPreloadWorker,
     PreviewRenderWorker,
     PreviewSearchWorker,
     part_image,
@@ -52,13 +54,90 @@ class PreviewCacheMixin:
 
     def _ensure_analysis_cache(self, params_key: str) -> Path:
         cache_dir = self._preview_cache_dir(params_key)
+        if not hasattr(self, "_analysis_cache_by_key"):
+            self._analysis_cache_by_key = OrderedDict()
+        if not hasattr(self, "_preview_qimg_cache"):
+            self._preview_qimg_cache = OrderedDict()
         if not hasattr(self, "_analysis_cache") or getattr(self, "_analysis_cache_key", None) != params_key:
-            self._analysis_cache = {}
+            prev_key = getattr(self, "_analysis_cache_key", None)
+            if prev_key is not None and hasattr(self, "_analysis_cache"):
+                self._analysis_cache_by_key[prev_key] = self._analysis_cache
+                self._analysis_cache_by_key.move_to_end(prev_key)
+                while len(self._analysis_cache_by_key) > 6:
+                    self._analysis_cache_by_key.popitem(last=False)
+            restored = self._analysis_cache_by_key.get(params_key)
+            self._analysis_cache = dict(restored) if restored is not None else {}
             self._resolved_page_cache = {}
             self._preview_pages = []
             self._analysis_cache_key = params_key
-            self._cleanup_preview_cache(keep_dir=cache_dir)
         return cache_dir
+
+    def _preview_qimg_key(self, file_idx: int, sub_idx: int, group_sub_indices=None) -> tuple:
+        params_key = self._params_key()
+        render_sig = json.dumps(self._render_params(), sort_keys=True)
+        fname = self._preview_files[file_idx].name if 0 <= file_idx < len(self._preview_files) else ""
+        prefix = f"{fname}::"
+        trim_ov = tuple(sorted((k, v) for k, v in self._illust_trim_overrides.items() if k.startswith(prefix)))
+        cls_ov = tuple(sorted((k, v) for k, v in self._classification_overrides.items() if k.startswith(prefix)))
+        sc_ov = tuple(sorted((k, tuple(v)) for k, v in self._illust_side_crops.items() if k.startswith(prefix)))
+        grp = tuple(group_sub_indices) if group_sub_indices else (sub_idx,)
+        return (params_key, render_sig, file_idx, sub_idx, grp, bool(self._illust_no_merge.get(fname, False)), bool(self._no_auto_separate.get(fname, False)), trim_ov, cls_ov, sc_ov, bool(self._side_crop_editing))
+
+    def _store_preview_qimg(self, key: tuple, payload: dict):
+        if not hasattr(self, "_preview_qimg_cache"):
+            self._preview_qimg_cache = OrderedDict()
+        self._preview_qimg_cache[key] = payload
+        self._preview_qimg_cache.move_to_end(key)
+        while len(self._preview_qimg_cache) > 40:
+            self._preview_qimg_cache.popitem(last=False)
+
+    def _invalidate_preview_qimg_file(self, file_idx: int):
+        cache = getattr(self, "_preview_qimg_cache", None)
+        if not cache:
+            return
+        for k in [k for k in cache.keys() if len(k) > 2 and k[2] == file_idx]:
+            cache.pop(k, None)
+
+    def _preload_surrounding_pages(self, pos: int, pages: List[Dict], radius: int = 5):
+        if not pages or getattr(self, "_side_crop_editing", False):
+            return
+        self._cancel_worker_attr("_preview_preload_worker")
+        if not hasattr(self, "_preview_qimg_cache"):
+            self._preview_qimg_cache = OrderedDict()
+        order = []
+        for dist in range(1, radius + 1):
+            if pos + dist < len(pages):
+                order.append(pos + dist)
+            if pos - dist >= 0:
+                order.append(pos - dist)
+        jobs = []
+        for idx in order:
+            pg = pages[idx]
+            f_idx = int(pg["file_idx"])
+            s_idx = int(pg["sub_idx"])
+            grp = pg.get("group_sub_indices") or [s_idx]
+            key = self._preview_qimg_key(f_idx, s_idx, group_sub_indices=grp)
+            if key in self._preview_qimg_cache:
+                continue
+            snap = self._build_preview_snapshot(f_idx, s_idx, group_sub_indices=grp)
+            jobs.append((key, snap))
+        if not jobs:
+            return
+        worker = PreviewPreloadWorker(jobs, self)
+        worker.preloaded.connect(self._on_preview_preloaded)
+        self._track_bg_worker(worker)
+        self._preview_preload_worker = worker
+        worker.start()
+
+    def _on_preview_preloaded(self, key: tuple, payload: dict):
+        params_key = payload.get("params_key")
+        base_parts = payload.get("base_parts")
+        f_idx = payload.get("file_idx")
+        if base_parts is not None and f_idx is not None and getattr(self, "_analysis_cache_key", None) == params_key:
+            self._analysis_cache[f_idx] = base_parts
+            if hasattr(self, "_resolved_page_cache"):
+                self._resolved_page_cache.pop(f_idx, None)
+        self._store_preview_qimg(key, payload)
 
     def _file_override_sig(self, file_idx: int) -> str:
         fname = self._preview_files[file_idx].name
@@ -209,6 +288,8 @@ class PreviewCacheMixin:
             self._bg_workers.discard(worker)
         if getattr(self, "_preview_worker", None) is worker:
             self._preview_worker = None
+        if getattr(self, "_preview_preload_worker", None) is worker:
+            self._preview_preload_worker = None
         if getattr(self, "_preview_search_worker", None) is worker:
             self._preview_search_worker = None
         if getattr(self, "_folder_mode_worker", None) is worker:
@@ -244,7 +325,7 @@ class PreviewCacheMixin:
                     dlg.close()
             except RuntimeError:
                 pass
-        for attr in ("_analysis_worker", "_preview_worker", "_preview_search_worker", "_folder_mode_worker", "_cover_crop_worker"):
+        for attr in ("_analysis_worker", "_preview_worker", "_preview_preload_worker", "_preview_search_worker", "_folder_mode_worker", "_cover_crop_worker"):
             self._cancel_worker_attr(attr)
         for worker in list(getattr(self, "_bg_workers", ())):
             try:
@@ -359,12 +440,10 @@ class PreviewCacheMixin:
             return
         self._cancel_worker_attr("_analysis_worker")
         params_key = self._params_key()
-        cache_dir = self._preview_cache_dir(params_key)
-        self._analysis_cache = {}
-        self._resolved_page_cache = {}
-        self._preview_pages = []
-        self._analysis_cache_key = params_key
-        self._cleanup_preview_cache(keep_dir=cache_dir)
+        cache_dir = self._ensure_analysis_cache(params_key)
+        skip_indices = set(self._analysis_cache.keys())
+        if len(skip_indices) >= len(self._preview_files):
+            return
         worker = PageAnalysisWorker(
             self._preview_files,
             self._analysis_params(),
@@ -373,6 +452,7 @@ class PreviewCacheMixin:
             self,
             max_workers=int(self.adv.get("preview_workers", 1)),
             cache_dir=cache_dir,
+            skip_indices=skip_indices,
         )
         worker.page_ready.connect(self._on_page_analyzed)
         worker.finished.connect(lambda w=worker: self._on_analysis_worker_finished(w))

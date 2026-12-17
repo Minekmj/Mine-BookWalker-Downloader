@@ -8,10 +8,21 @@ from core.vision.novel_detector import analyze_novel_page
 def sample_indices(total: int) -> List[int]:
     if total <= 0:
         return []
-    candidates = [0, total // 4, total // 2, (3 * total) // 4, total - 1]
+    mid = total // 2
+    candidates = [
+        0,
+        total // 4,
+        mid - 2,
+        mid - 1,
+        mid,
+        mid + 1,
+        mid + 2,
+        (3 * total) // 4,
+        total - 1,
+    ]
     result: List[int] = []
     for index in candidates:
-        if index not in result:
+        if 0 <= index < total and index not in result:
             result.append(index)
     return result
 

@@ -14,7 +14,7 @@ class PreviewActionsMixin:
         key = self._classification_key(file_idx, part_idx, part)
         if key in self._illust_trim_overrides:
             return bool(self._illust_trim_overrides[key])
-        return default_illust_trim_enabled(part, {"trim_enabled": self.chk_trim.isChecked()})
+        return default_illust_trim_enabled(part, self._render_params())
 
     def _render_params(self) -> Dict:
         return {
@@ -23,6 +23,7 @@ class PreviewActionsMixin:
             "header_top_pct": self.spin_header_top.value(),
             "header_cut_mode": str(self.combo_header_cut.currentData()),
             "trim_enabled": self.chk_trim.isChecked(),
+            "trim_auto_guard": self.chk_trim_auto_guard.isChecked(),
             "trim_top": bool(self.adv.get("trim_top", True)),
             "trim_bottom": bool(self.adv.get("trim_bottom", True)),
             "trim_left": bool(self.adv.get("trim_left", True)),
@@ -101,6 +102,8 @@ class PreviewActionsMixin:
         self.adv["classification_overrides"] = dict(self._classification_overrides)
         if hasattr(self, "_resolved_page_cache"):
             self._resolved_page_cache.pop(self._cur_file_idx, None)
+        if hasattr(self, "_invalidate_preview_qimg_file"):
+            self._invalidate_preview_qimg_file(self._cur_file_idx)
         self.settingsChanged.emit()
         self._refresh_preview()
 
@@ -112,6 +115,8 @@ class PreviewActionsMixin:
         self.adv["illust_no_merge"] = dict(self._illust_no_merge)
         if hasattr(self, "_resolved_page_cache"):
             self._resolved_page_cache.pop(self._cur_file_idx, None)
+        if hasattr(self, "_invalidate_preview_qimg_file"):
+            self._invalidate_preview_qimg_file(self._cur_file_idx)
         self.settingsChanged.emit()
         self._refresh_preview()
 
@@ -144,6 +149,8 @@ class PreviewActionsMixin:
         self.adv["no_auto_separate"] = dict(self._no_auto_separate)
         if hasattr(self, "_resolved_page_cache"):
             self._resolved_page_cache.pop(self._cur_file_idx, None)
+        if hasattr(self, "_invalidate_preview_qimg_file"):
+            self._invalidate_preview_qimg_file(self._cur_file_idx)
         self.settingsChanged.emit()
         self._cur_sub_idx = 0
         self._restart_analysis()
@@ -161,6 +168,8 @@ class PreviewActionsMixin:
         self.adv["illust_trim_overrides"] = dict(self._illust_trim_overrides)
         if hasattr(self, "_resolved_page_cache"):
             self._resolved_page_cache.pop(self._cur_file_idx, None)
+        if hasattr(self, "_invalidate_preview_qimg_file"):
+            self._invalidate_preview_qimg_file(self._cur_file_idx)
         self.settingsChanged.emit()
         self._refresh_preview()
 
@@ -232,6 +241,8 @@ class PreviewActionsMixin:
         self.adv["cover_crop_rect"] = list(self._cover_crop_rect) if self._cover_crop_rect else None
         if hasattr(self, "_resolved_page_cache"):
             self._resolved_page_cache.pop(self._cur_file_idx, None)
+        if hasattr(self, "_invalidate_preview_qimg_file"):
+            self._invalidate_preview_qimg_file(self._cur_file_idx)
         self.settingsChanged.emit()
         self._refresh_preview()
 
@@ -290,6 +301,8 @@ class PreviewActionsMixin:
         self._side_crop_editing = False
         if hasattr(self, "_resolved_page_cache"):
             self._resolved_page_cache.pop(self._cur_file_idx, None)
+        if hasattr(self, "_invalidate_preview_qimg_file"):
+            self._invalidate_preview_qimg_file(self._cur_file_idx)
         self.settingsChanged.emit()
         self._refresh_preview()
 
@@ -314,5 +327,7 @@ class PreviewActionsMixin:
         self._side_crop_editing = False
         if hasattr(self, "_resolved_page_cache"):
             self._resolved_page_cache.pop(self._cur_file_idx, None)
+        if hasattr(self, "_invalidate_preview_qimg_file"):
+            self._invalidate_preview_qimg_file(self._cur_file_idx)
         self.settingsChanged.emit()
         self._refresh_preview()

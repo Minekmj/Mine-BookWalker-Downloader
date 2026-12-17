@@ -402,7 +402,7 @@ class PreviewRenderWorker(QThread):
                     if g_tok:
                         g_trim = bool(g_tv)
                     else:
-                        g_trim = default_illust_trim_enabled(g_part, {"trim_enabled": r_params["trim_enabled"]})
+                        g_trim = default_illust_trim_enabled(g_part, r_params)
                     if g_idx == sub_idx:
                         trim_this = g_trim
                     render_part = SplitPart(
@@ -431,7 +431,7 @@ class PreviewRenderWorker(QThread):
             if t_ok:
                 trim_this = bool(t_v)
             else:
-                trim_this = default_illust_trim_enabled(part, {"trim_enabled": r_params["trim_enabled"]})
+                trim_this = default_illust_trim_enabled(part, r_params)
 
             if s["side_crop_editing"]:
                 display_qimg = pil_to_qimage(p_img)
@@ -477,6 +477,141 @@ class PreviewRenderWorker(QThread):
                 "group_sub_indices": group_indices,
             },
         )
+
+
+
+class PreviewPreloadWorker(QThread):
+    preloaded = Signal(tuple, dict)
+
+    def __init__(self, jobs: List[Tuple[tuple, Dict]], parent=None):
+        super().__init__(parent)
+        self._jobs = list(jobs)
+        self._cancelled = False
+
+    def cancel(self):
+        self._cancelled = True
+
+    def run(self):
+        for cache_key, s in self._jobs:
+            if self._cancelled:
+                return
+            try:
+                file_idx: int = s["file_idx"]
+                sub_idx: int = s["sub_idx"]
+                file_path: Path = s["file_path"]
+                is_novel: bool = s["is_novel"]
+                params_key: str = s["params_key"]
+                cache_dir: Path = s["cache_dir"]
+                base_parts = s["cached_base_parts"]
+                newly_computed_base: Optional[List[SplitPart]] = None
+                if base_parts is None:
+                    base_parts = compute_and_cache_base_parts(
+                        file_path=file_path,
+                        file_idx=file_idx,
+                        is_novel=is_novel,
+                        analysis_params=s["analysis_params"],
+                        cache_dir=cache_dir,
+                        cover_crop_enabled=s["cover_crop_enabled"],
+                        cover_crop_rect=s["cover_crop_rect"],
+                        no_auto_separate=s["no_auto_separate"],
+                    )
+                    newly_computed_base = base_parts
+                if self._cancelled:
+                    return
+                resolved_parts = resolve_parts_for_file(
+                    base_parts=base_parts,
+                    file_path=file_path,
+                    file_idx=file_idx,
+                    is_novel=is_novel,
+                    split_large_images=s["split_large_images"],
+                    classification_overrides=s["classification_overrides"],
+                    illust_no_merge=s["illust_no_merge"],
+                    illust_side_crops=s["illust_side_crops"],
+                    side_crop_editing=False,
+                    cur_file_idx=file_idx,
+                )
+                if self._cancelled:
+                    return
+                if sub_idx < 0:
+                    sub_idx = max(0, len(resolved_parts) - 1)
+                else:
+                    sub_idx = max(0, min(sub_idx, len(resolved_parts) - 1))
+                raw_group = s.get("group_sub_indices") or [sub_idx]
+                group_indices = [idx for idx in raw_group if 0 <= idx < len(resolved_parts)]
+                if not group_indices:
+                    group_indices = [sub_idx]
+                if len(group_indices) > 1 and sub_idx not in group_indices:
+                    illust_idx = next((idx for idx in group_indices if resolved_parts[idx].is_illustration), None)
+                    if illust_idx is not None:
+                        sub_idx = illust_idx
+                part = resolved_parts[sub_idx]
+                p_img = part_image(part)
+                if self._cancelled:
+                    return
+                is_blank = True if p_img is None else part_is_blank(part)
+                display_qimg: Optional[QImage] = None
+                edit_qimg: Optional[QImage] = None
+                trim_this = False
+                part_rects: List[Tuple[int, int, int, int, int]] = []
+                if p_img is None or is_blank or not is_novel:
+                    display_qimg = pil_to_qimage(p_img)
+                elif len(group_indices) > 1:
+                    r_params = s["render_params"]
+                    trim_overrides = s["illust_trim_overrides"]
+                    rendered_items: List[Tuple[int, SplitPart, Image.Image]] = []
+                    for g_idx in group_indices:
+                        g_part = resolved_parts[g_idx]
+                        g_img = part_image(g_part)
+                        if g_img is None or part_is_blank(g_part):
+                            continue
+                        if g_part.is_illustration:
+                            g_tv, g_tok = lookup_page_override(trim_overrides, file_path.name, g_idx, g_part.fingerprint or "")
+                            g_trim = bool(g_tv) if g_tok else default_illust_trim_enabled(g_part, r_params)
+                            if g_idx == sub_idx:
+                                trim_this = g_trim
+                            rp = SplitPart(g_img, g_part.split_note, True, g_part.analysis_reason, header_cut_applied=g_part.header_cut_applied, detected_header_cut_y=g_part.detected_header_cut_y, is_mini_illust=g_part.is_mini_illust)
+                            rendered_items.append((g_idx, g_part, render_illustration_image(rp, r_params, trim_override=g_trim, side_crop=None)))
+                        else:
+                            rendered_items.append((g_idx, g_part, g_img))
+                        if self._cancelled:
+                            return
+                    composed, part_rects = _compose_split_parts_preview(rendered_items)
+                    display_qimg = pil_to_qimage(composed if composed is not None else p_img)
+                    if part.is_illustration:
+                        edit_qimg = pil_to_qimage(p_img)
+                elif part.is_illustration:
+                    r_params = s["render_params"]
+                    trim_overrides = s["illust_trim_overrides"]
+                    t_v, t_ok = lookup_page_override(trim_overrides, file_path.name, sub_idx, part.fingerprint or "")
+                    trim_this = bool(t_v) if t_ok else default_illust_trim_enabled(part, r_params)
+                    rp = SplitPart(p_img, part.split_note, part.is_illustration, part.analysis_reason, header_cut_applied=part.header_cut_applied, detected_header_cut_y=part.detected_header_cut_y, is_mini_illust=part.is_mini_illust)
+                    display_img = render_illustration_image(rp, r_params, trim_override=trim_this, side_crop=None)
+                    if self._cancelled:
+                        return
+                    display_qimg = pil_to_qimage(display_img)
+                    edit_qimg = pil_to_qimage(p_img)
+                else:
+                    display_qimg = pil_to_qimage(p_img)
+                if self._cancelled:
+                    return
+                self.preloaded.emit(
+                    cache_key,
+                    {
+                        "file_idx": file_idx,
+                        "sub_idx": sub_idx,
+                        "params_key": params_key,
+                        "base_parts": newly_computed_base,
+                        "resolved_parts": resolved_parts,
+                        "is_blank": is_blank,
+                        "trim_this": trim_this,
+                        "display_qimg": display_qimg,
+                        "edit_qimg": edit_qimg,
+                        "part_rects": part_rects,
+                        "group_sub_indices": group_indices,
+                    },
+                )
+            except Exception:
+                continue
 
 
 class PreviewSearchWorker(QThread):
@@ -656,7 +791,7 @@ def build_gallery_items_for_parts(
         if tok:
             trim_this = bool(tv)
         else:
-            trim_this = default_illust_trim_enabled(part, {"trim_enabled": r_params["trim_enabled"]})
+            trim_this = default_illust_trim_enabled(part, r_params)
 
         render_part = SplitPart(
             p_img,

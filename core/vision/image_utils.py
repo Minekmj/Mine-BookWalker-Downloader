@@ -8,6 +8,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 from PIL import Image, ImageOps
 
+from core.vision.fast_detector.margins import fast_should_skip_trim_hollow_rect
 from core.vision.fast_detector import (
     fast_detect_illustration_bounds,
     fast_has_center_gutter,
@@ -131,32 +132,28 @@ def _shave_residual_white_edges(
 
     if trim_top:
         limit = min(max_shave, h - 10)
-        for _ in range(limit):
-            if float(np.mean(is_white[y1, x1:x2])) >= 0.975:
-                y1 += 1
-            else:
-                break
+        if limit > 0:
+            ratios = np.mean(is_white[:limit, x1:x2], axis=1)
+            non_w = np.flatnonzero(ratios < 0.975)
+            y1 += int(non_w[0]) if non_w.size else limit
     if trim_bottom:
         limit = min(max_shave, (y2 - y1) - 10)
-        for _ in range(limit):
-            if float(np.mean(is_white[y2 - 1, x1:x2])) >= 0.975:
-                y2 -= 1
-            else:
-                break
+        if limit > 0:
+            ratios = np.mean(is_white[y2 - limit:y2, x1:x2], axis=1)[::-1]
+            non_w = np.flatnonzero(ratios < 0.975)
+            y2 -= int(non_w[0]) if non_w.size else limit
     if trim_left:
         limit = min(max_shave, (x2 - x1) - 10)
-        for _ in range(limit):
-            if float(np.mean(is_white[y1:y2, x1])) >= 0.975:
-                x1 += 1
-            else:
-                break
+        if limit > 0:
+            ratios = np.mean(is_white[y1:y2, :limit], axis=0)
+            non_w = np.flatnonzero(ratios < 0.975)
+            x1 += int(non_w[0]) if non_w.size else limit
     if trim_right:
         limit = min(max_shave, (x2 - x1) - 10)
-        for _ in range(limit):
-            if float(np.mean(is_white[y1:y2, x2 - 1])) >= 0.975:
-                x2 -= 1
-            else:
-                break
+        if limit > 0:
+            ratios = np.mean(is_white[y1:y2, x2 - limit:x2], axis=0)[::-1]
+            non_w = np.flatnonzero(ratios < 0.975)
+            x2 -= int(non_w[0]) if non_w.size else limit
 
     if x1 == 0 and y1 == 0 and x2 == w and y2 == h:
         return img
@@ -175,6 +172,7 @@ def trim_white_margins(
     noise_ratio: float = 0.0015,
     padding: int = 1,
     extra_px: int = 0,
+    auto_guard: bool = False,
 ) -> Image.Image:
     w, h = img.size
     if h < 10 or w < 10:
@@ -184,6 +182,9 @@ def trim_white_margins(
     y1 = by1 if trim_top else 0
     x2 = bx2 if trim_right else w
     y2 = by2 if trim_bottom else h
+    if auto_guard and (x1 != 0 or y1 != 0 or x2 != w or y2 != h):
+        if fast_should_skip_trim_hollow_rect(img, (x1, y1, x2, y2), white_threshold=white_threshold):
+            return img
     if x2 - x1 < 10 or y2 - y1 < 10:
         out = img
     elif x1 == 0 and y1 == 0 and x2 == w and y2 == h:

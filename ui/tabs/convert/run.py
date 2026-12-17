@@ -114,7 +114,7 @@ class RunMixin():
             input_dir=Path(in_text), output_path=out_target, mode="novel" if is_novel else "manga", text_extractor="gemini",
             parallel_workers=int(self.adv.get("parallel_workers", 4)), split_enabled=self.chk_split.isChecked(),
             split_skip_first=self.chk_split_skip_first.isChecked(), split_only_wide=bool(self.adv.get("split_only_wide", True)),
-            split_large_images=self._effective_split_large_images(), read_direction="RTL", trim_enabled=is_novel and self.chk_trim.isChecked(),
+            split_large_images=self._effective_split_large_images(), read_direction="RTL", trim_enabled=is_novel and self.chk_trim.isChecked(), trim_auto_guard=is_novel and self.chk_trim_auto_guard.isChecked(),
             trim_top=bool(self.adv.get("trim_top", True)), trim_bottom=bool(self.adv.get("trim_bottom", True)),
             trim_left=bool(self.adv.get("trim_left", True)), trim_right=bool(self.adv.get("trim_right", True)),
             white_threshold=int(self.adv.get("white_threshold", 240)), trim_padding=int(self.adv.get("trim_padding", 1)), trim_extra_px=int(self.adv.get("trim_extra_px", 0)),

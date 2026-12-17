@@ -275,7 +275,7 @@ def organize_entries_to_chapters(entries: List[Dict], scene_break_style: str = "
                 if current_is_toc:
                     flush()
 
-                if paragraph.is_toc_candidate or paragraph.block_type == "chapter_heading":
+                if (paragraph.is_toc_candidate or paragraph.block_type == "chapter_heading") and not paragraph.is_bic_candidate:
                     if current.title and len(current.items) == 1 and current.items[0].get("type") == "heading":
                         combined_title = f"{current.title} {text}".strip()
                         comb_match = _match_printed_toc(combined_title, paragraph, para_idx, printed_toc_titles)

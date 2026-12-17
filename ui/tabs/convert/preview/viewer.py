@@ -93,9 +93,20 @@ class PreviewViewerMixin:
             self._cur_sub_idx = target["sub_idx"]
         page_no = self._update_preview_page_counter(pages)
 
+        grp_indices = target.get("group_sub_indices") or [self._cur_sub_idx]
+        if hasattr(self, "_preview_qimg_key") and not getattr(self, "_side_crop_editing", False):
+            qkey = self._preview_qimg_key(self._cur_file_idx, self._cur_sub_idx, group_sub_indices=grp_indices)
+            cached_payload = getattr(self, "_preview_qimg_cache", {}).get(qkey)
+            if cached_payload is not None:
+                self._preview_qimg_cache.move_to_end(qkey)
+                self._preview_req_id = getattr(self, "_preview_req_id", 0) + 1
+                self._cancel_worker_attr("_preview_worker")
+                self._on_preview_rendered(self._preview_req_id, cached_payload)
+                return
+
         fname = self._preview_files[self._cur_file_idx].name
         self._set_status_label(self.lbl_preview_type, "statusMute", f"{page_no}p · {fname} · 불러오는 중…")
-        self._schedule_preview_render(self._cur_file_idx, self._cur_sub_idx, group_sub_indices=target.get("group_sub_indices"))
+        self._schedule_preview_render(self._cur_file_idx, self._cur_sub_idx, group_sub_indices=grp_indices)
 
     def _on_preview_rendered(self, req_id: int, payload: dict):
         if req_id != getattr(self, "_preview_req_id", 0):
@@ -224,6 +235,12 @@ class PreviewViewerMixin:
             self.preview_widget.set_qimage(display_qimg)
             self._set_status_label(self.lbl_preview_type, "statusOk", f"{page_disp} · {fname}{sub_label} · 본문 텍스트")
 
+        if hasattr(self, "_preview_qimg_key") and not getattr(self, "_side_crop_editing", False):
+            qkey = self._preview_qimg_key(file_idx, sub_idx, group_sub_indices=group_sub_indices)
+            self._store_preview_qimg(qkey, payload)
+        if hasattr(self, "_preload_surrounding_pages"):
+            pos = self._find_preview_page_pos(pages, file_idx, sub_idx)
+            self._preload_surrounding_pages(pos, pages, radius=5)
         self._sync_gallery_from_preview(file_idx, sub_idx, parts)
 
     def _on_page_spin_changed(self, val: int):

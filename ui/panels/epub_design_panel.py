@@ -97,6 +97,7 @@ class EpubDesignPanel(QWidget):
         self.chk_chap_break = QCheckBox("새 장마다 페이지 나누기")
         self.chk_illust_break = QCheckBox("삽화 다음 페이지 나누기")
         self.chk_cover = QCheckBox("첫 삽화를 표지로 사용")
+        self.chk_illust_separate = QCheckBox("삽화를 별도 페이지로 분리")
 
         l2.addWidget(QLabel("글자 크기"), 0, 0)
         l2.addWidget(self.spin_font_size, 0, 1)
@@ -115,6 +116,7 @@ class EpubDesignPanel(QWidget):
         l2.addWidget(self.chk_chap_break, 3, 2, 1, 2)
         l2.addWidget(self.chk_illust_break, 4, 0, 1, 2)
         l2.addWidget(self.chk_cover, 4, 2, 1, 2)
+        l2.addWidget(self.chk_illust_separate, 5, 0, 1, 2)
         l2.setRowStretch(l2.rowCount(), 1)
         root.addWidget(g2, 1)
 
@@ -136,6 +138,7 @@ class EpubDesignPanel(QWidget):
             "epub_chapter_page_break": self.chk_chap_break.isChecked(),
             "epub_illust_page_break": self.chk_illust_break.isChecked(),
             "epub_cover_enabled": self.chk_cover.isChecked(),
+            "epub_illust_separate_page": self.chk_illust_separate.isChecked(),
         }
 
     def set_config(self, s: Dict):
@@ -159,3 +162,4 @@ class EpubDesignPanel(QWidget):
         self.chk_chap_break.setChecked(bool(s.get("epub_chapter_page_break", True)))
         self.chk_illust_break.setChecked(bool(s.get("epub_illust_page_break", True)))
         self.chk_cover.setChecked(bool(s.get("epub_cover_enabled", True)))
+        self.chk_illust_separate.setChecked(bool(s.get("epub_illust_separate_page", False)))

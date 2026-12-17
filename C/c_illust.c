@@ -4,6 +4,7 @@
 #include <string.h>
 #include <math.h>
 #include <stdint.h>
+#include <stddef.h>
 #include "_common.h"
 
 static int hist_median(const int *hist, int total) {

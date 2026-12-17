@@ -117,43 +117,19 @@ def _is_monochrome_colored_text_page(
         if cw >= s_orig_w * 0.25 and ch >= s_orig_h * 0.25 and area_ratio >= 0.015:
             return False
 
-    col_ink = np.sum(fg, axis=0)
-    col_th = max(2, int(s_orig_h * 0.025))
+    col_mask = (np.sum(fg, axis=0) >= max(2, int(s_orig_h * 0.025))).astype(np.int8)
     max_narrow_w = max(4, int(max(sw, s_orig_w) * 0.12))
-    text_col_groups = 0
-    in_grp = False
-    grp_start = 0
-    for sx in range(sw):
-        if col_ink[sx] >= col_th:
-            if not in_grp:
-                in_grp = True
-                grp_start = sx
-        else:
-            if in_grp:
-                if sx - grp_start <= max_narrow_w:
-                    text_col_groups += 1
-                in_grp = False
-    if in_grp and (sw - grp_start <= max_narrow_w):
-        text_col_groups += 1
+    c_diff = np.diff(np.concatenate(([0], col_mask, [0])))
+    c_starts = np.flatnonzero(c_diff == 1)
+    c_ends = np.flatnonzero(c_diff == -1)
+    text_col_groups = int(np.sum((c_ends - c_starts) <= max_narrow_w))
 
-    row_ink = np.sum(fg, axis=1)
-    row_th = max(2, int(s_orig_w * 0.025))
+    row_mask = (np.sum(fg, axis=1) >= max(2, int(s_orig_w * 0.025))).astype(np.int8)
     max_narrow_h = max(4, int(max(sh, s_orig_h) * 0.12))
-    text_row_groups = 0
-    in_r = False
-    r_start = 0
-    for sy in range(sh):
-        if row_ink[sy] >= row_th:
-            if not in_r:
-                in_r = True
-                r_start = sy
-        else:
-            if in_r:
-                if sy - r_start <= max_narrow_h:
-                    text_row_groups += 1
-                in_r = False
-    if in_r and (sh - r_start <= max_narrow_h):
-        text_row_groups += 1
+    r_diff = np.diff(np.concatenate(([0], row_mask, [0])))
+    r_starts = np.flatnonzero(r_diff == 1)
+    r_ends = np.flatnonzero(r_diff == -1)
+    text_row_groups = int(np.sum((r_ends - r_starts) <= max_narrow_h))
 
     return (text_col_groups >= 2) or (text_row_groups >= 2)
 
@@ -178,19 +154,16 @@ def fast_analyze_page(
             )
             reasons = {
                 0: "본문 텍스트",
-                1: f"컬러 이미지 ({col_r*100:.1f}%)",
-                2: f"큰 그림 영역 감지 ({blob_r*100:.2f}%)",
-                3: f"단독 소형 삽화 감지 ({blob_r*100:.2f}%)",
-                4: "흑백 삽화/음영 밀도 높음",
+                1: "컬러 이미지",
+                2: "큰 그림 영역 감지",
+                3: "단독 소형 삽화 감지",
+                4: "흑백 삽화",
+                5: "배경이 흰색이 아님",
             }
-            if not is_ill:
-                pale_ill, pale_reason, pale_mid, pale_blob = _detect_pale_illustration(rgb, sensitivity, orig_size=(orig_w, orig_h))
-                if pale_ill:
-                    return True, pale_reason, col_r, max(ink_r, pale_mid), max(blob_r, pale_blob), max(mid_r, pale_mid)
-            if is_ill and col_r < 0.06 and _is_chapter_banner_only_page(rgb, orig_size=(orig_w, orig_h)):
+            if is_ill and code != 5 and col_r < 0.06 and _is_chapter_banner_only_page(rgb, orig_size=(orig_w, orig_h)):
                 return False, "본문 텍스트", col_r, ink_r, blob_r, mid_r
-            if is_ill and _is_monochrome_colored_text_page(rgb, orig_size=(orig_w, orig_h)):
-                return False, "본문 텍스트 (컬러 글자)", col_r, ink_r, blob_r, mid_r
+            if is_ill and code == 1 and _is_monochrome_colored_text_page(rgb, orig_size=(orig_w, orig_h)):
+                return False, "본문 텍스트", col_r, ink_r, blob_r, mid_r
             return bool(is_ill), reasons.get(code, "텍스트 추정"), col_r, ink_r, blob_r, mid_r
         except Exception:
             pass
@@ -469,6 +442,13 @@ def _is_chapter_banner_only_page(
     s_orig_w = max(sw, int(round(orig_w * scale)))
     s_orig_h = max(sh, int(round(orig_h * scale)))
 
+    _gray_chk = cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY)
+    _dark_col = np.sum(_gray_chk < 100, axis=0)
+    _bar_th = int(sh * 0.55)
+    _lx = max(1, sw // 4)
+    _rx = min(sw - 1, (sw * 3) // 4)
+    if np.any(_dark_col[:_lx] >= _bar_th) and np.any(_dark_col[_rx:] >= _bar_th):
+        return False
     if _is_repeating_banner(arr, s_orig_w, s_orig_h):
         return True
     if _has_regular_text_line_pattern(arr, s_orig_w, s_orig_h):

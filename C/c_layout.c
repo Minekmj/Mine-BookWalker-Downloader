@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <stddef.h>
 #include "_common.h"
 
 static PyObject *py_analyze_page_fast(PyObject *self, PyObject *args) {
@@ -40,12 +41,18 @@ static PyObject *py_analyze_page_fast(PyObject *self, PyObject *args) {
     unsigned char *mask = (unsigned char *)calloc(total, 1);
     int stack_colink[768];
     int *col_ink = sw <= 768 ? stack_colink : (int *)malloc((size_t)sw * sizeof(int));
+    int stack_coldark[768];
+    int *col_dark = sw <= 768 ? stack_coldark : (int *)malloc((size_t)sw * sizeof(int));
+    int stack_rowink[768];
+    int *row_ink = sh <= 768 ? stack_rowink : (int *)malloc((size_t)sh * sizeof(int));
     int stack_xoff[768];
     int *x_off = sw <= 768 ? stack_xoff : (int *)malloc((size_t)sw * sizeof(int));
 
-    if (!mask || !col_ink || !x_off) {
+    if (!mask || !col_ink || !col_dark || !row_ink || !x_off) {
         free(mask);
         if (col_ink != stack_colink) free(col_ink);
+        if (col_dark != stack_coldark) free(col_dark);
+        if (row_ink != stack_rowink) free(row_ink);
         if (x_off != stack_xoff) free(x_off);
         PyBuffer_Release(&view);
         PyErr_NoMemory();
@@ -53,6 +60,8 @@ static PyObject *py_analyze_page_fast(PyObject *self, PyObject *args) {
     }
 
     memset(col_ink, 0, (size_t)sw * sizeof(int));
+    memset(col_dark, 0, (size_t)sw * sizeof(int));
+    memset(row_ink, 0, (size_t)sh * sizeof(int));
 
     const unsigned char *data = (const unsigned char *)view.buf;
     long long total_samples = (long long)total;
@@ -60,6 +69,10 @@ static PyObject *py_analyze_page_fast(PyObject *self, PyObject *args) {
     long long ink_cnt = 0;
     long long color_cnt = 0;
     long long mid_cnt = 0;
+    int bg_hist[256] = {0};
+    int gray_hist[256] = {0};
+    long long bg_total = 0;
+    long long bg_non_white = 0;
 
     int oom = 0;
     int text_col_groups = 0;
@@ -91,22 +104,35 @@ static PyObject *py_analyze_page_fast(PyObject *self, PyObject *args) {
         x_off[sx] = imin(w - 1, sx * step) * 3;
     }
 
+    int border_y = imax(2, sh / 25);
+    int border_x = imax(2, sw / 25);
     size_t row_stride = (size_t)w * 3;
     for (int sy = 0; sy < sh; ++sy) {
         int y = imin(h - 1, sy * step);
         const unsigned char *row = data + (size_t)y * row_stride;
         unsigned char *mrow = mask + (size_t)sy * sw;
+        int is_border_y = (sy < border_y) || (sy >= sh - border_y);
         for (int sx = 0; sx < sw; ++sx) {
             const unsigned char *p = row + x_off[sx];
             int r = p[0], gv = p[1], b = p[2];
+            int g = calc_gray_rgb(r, gv, b);
+            gray_hist[g]++;
+            if (is_border_y || sx < border_x || sx >= sw - border_x) {
+                bg_hist[g]++;
+                bg_total++;
+                if (r < 248 || gv < 248 || b < 248) {
+                    bg_non_white++;
+                }
+            }
             if (((r - 231) | (gv - 231) | (b - 231)) < 0) {
-                int g = calc_gray_rgb(r, gv, b);
                 int is_c = (calc_color_diff_rgb(r, gv, b) > 24);
                 int is_k = (g < 215) | is_c;
                 if (is_k) {
                     mrow[sx] = (unsigned char)(1 | (is_c << 1));
                     ink_cnt++;
                     col_ink[sx]++;
+                    row_ink[sy]++;
+                    if (g < 100) col_dark[sx]++;
                 }
                 if (is_c) {
                     color_cnt++;
@@ -117,6 +143,77 @@ static PyObject *py_analyze_page_fast(PyObject *self, PyObject *args) {
             }
         }
     }
+
+    int bg_median = 255;
+    if (bg_total > 0) {
+        long long half_bg = bg_total / 2;
+        long long acc_bg = 0;
+        for (int i = 0; i < 256; ++i) {
+            acc_bg += bg_hist[i];
+            if (acc_bg > half_bg) {
+                bg_median = i;
+                break;
+            }
+        }
+    }
+    int bg_p80 = 255;
+    {
+        long long target_p80 = (long long)((double)total_samples * 0.80);
+        long long acc_g80 = 0;
+        for (int i = 0; i < 256; ++i) {
+            acc_g80 += gray_hist[i];
+            if (acc_g80 >= target_p80) {
+                bg_p80 = i;
+                break;
+            }
+        }
+    }
+    int is_non_white_bg = (!is_thin_text_strip && ((bg_total > 0 && bg_median <= 246 && ((double)bg_non_white / (double)bg_total) >= 0.65) || (bg_p80 <= 246)));
+    int dark_bar_th = (int)((double)sh * 0.55);
+    int left_end_x = imax(1, sw / 4);
+    int right_start_x = imin(sw - 1, (sw * 3) / 4);
+    int has_left_dark_bar = 0;
+    int has_right_dark_bar = 0;
+    for (int sx = 0; sx < left_end_x; ++sx) {
+        if (col_dark[sx] >= dark_bar_th) {
+            has_left_dark_bar = 1;
+            break;
+        }
+    }
+    for (int sx = right_start_x; sx < sw; ++sx) {
+        if (col_dark[sx] >= dark_bar_th) {
+            has_right_dark_bar = 1;
+            break;
+        }
+    }
+    int has_dual_side_frame = (!is_thin_text_strip && has_left_dark_bar && has_right_dark_bar);
+
+    int bg_p92 = 255;
+    {
+        long long target_p92 = (long long)((double)total_samples * 0.92);
+        long long acc_g = 0;
+        for (int i = 0; i < 256; ++i) {
+            acc_g += gray_hist[i];
+            if (acc_g >= target_p92) {
+                bg_p92 = i;
+                break;
+            }
+        }
+    }
+    if (bg_p92 < 180) bg_p92 = 255;
+    long long pale_soft_cnt = 0;
+    long long pale_dark_cnt = 0;
+    for (int i = 0; i < 256; ++i) {
+        int tone = bg_p92 - i;
+        if (tone >= 12 && tone < 120) {
+            pale_soft_cnt += gray_hist[i];
+        } else if (tone >= 120) {
+            pale_dark_cnt += gray_hist[i];
+        }
+    }
+    double pale_soft_ratio = (double)pale_soft_cnt / (double)total_samples;
+    double pale_dark_ratio = (double)pale_dark_cnt / (double)total_samples;
+    double th_pale_soft = (sens_idx == 0) ? 0.20 : ((sens_idx == 2) ? 0.09 : 0.14);
 
     int col_th = imax(2, (int)(s_orig_h * 0.03));
     int max_narrow_w = imax(3, (int)(s_orig_w * 0.075));
@@ -135,6 +232,67 @@ static PyObject *py_analyze_page_fast(PyObject *self, PyObject *args) {
     }
     if (in_grp && (sw - grp_start <= max_narrow_w)) {
         text_col_groups++;
+    }
+
+    int max_col_gap = imax(2, sw / 80);
+    int max_col_grp_w = 0;
+    int c_in = 0, c_start = 0, c_last = 0;
+    for (int sx = 0; sx < sw; ++sx) {
+        if (col_ink[sx] >= col_th) {
+            if (!c_in) {
+                c_in = 1;
+                c_start = sx;
+            }
+            c_last = sx;
+        } else if (c_in && (sx - c_last) > max_col_gap) {
+            int cw_span = c_last - c_start + 1;
+            if (cw_span > max_col_grp_w) max_col_grp_w = cw_span;
+            c_in = 0;
+        }
+    }
+    if (c_in) {
+        int cw_span = c_last - c_start + 1;
+        if (cw_span > max_col_grp_w) max_col_grp_w = cw_span;
+    }
+
+    int row_th = imax(2, (int)(s_orig_w * 0.03));
+    int max_narrow_h = imax(3, (int)(s_orig_h * 0.075));
+    int text_row_groups = 0;
+    int r_t_in = 0, r_t_start = 0;
+    for (int sy = 0; sy < sh; ++sy) {
+        if (row_ink[sy] >= row_th) {
+            if (!r_t_in) {
+                r_t_in = 1;
+                r_t_start = sy;
+            }
+        } else if (r_t_in) {
+            if (sy - r_t_start <= max_narrow_h) text_row_groups++;
+            r_t_in = 0;
+        }
+    }
+    if (r_t_in && (sh - r_t_start <= max_narrow_h)) {
+        text_row_groups++;
+    }
+
+    int max_row_gap = imax(2, sh / 80);
+    int max_row_grp_h = 0;
+    int r_in = 0, r_start = 0, r_last = 0;
+    for (int sy = 0; sy < sh; ++sy) {
+        if (row_ink[sy] >= row_th) {
+            if (!r_in) {
+                r_in = 1;
+                r_start = sy;
+            }
+            r_last = sy;
+        } else if (r_in && (sy - r_last) > max_row_gap) {
+            int rh_span = r_last - r_start + 1;
+            if (rh_span > max_row_grp_h) max_row_grp_h = rh_span;
+            r_in = 0;
+        }
+    }
+    if (r_in) {
+        int rh_span = r_last - r_start + 1;
+        if (rh_span > max_row_grp_h) max_row_grp_h = rh_span;
     }
 
     uint32_t stack_q[8192];
@@ -235,7 +393,8 @@ static PyObject *py_analyze_page_fast(PyObject *self, PyObject *args) {
                     int cw = maxx - minx + 1;
                     int ch = maxy - miny + 1;
                     double area_orig = (double)blob_sz * inv_orig;
-                    if (cw >= dw_40 && ch >= dh_35 && area_orig >= 0.12) {
+                    double bbox_area_orig = (double)(cw * ch) * inv_orig;
+                    if (cw >= dw_40 && ch >= dh_35 && (area_orig >= 0.12 || (bbox_area_orig >= 0.20 && area_orig >= 0.012))) {
                         dominant_art_box = 1;
                     }
                     if (cw >= dw_30 && ch >= dh_25 && area_orig >= 0.08) {
@@ -259,8 +418,19 @@ static PyObject *py_analyze_page_fast(PyObject *self, PyObject *args) {
     has_substantive_text = (text_col_groups >= 3);
     is_compact_graphic = (small_illust && !has_substantive_text && !is_thin_text_strip && sw <= s_orig_w * 0.42 && sh <= s_orig_h * 0.45 && sw >= s_orig_w * 0.09 && sh >= s_orig_h * 0.08 && ink_ratio >= 0.16);
 
+    int is_spaced_vtext = (text_col_groups >= 3 && max_col_grp_w < (int)(s_orig_w * 0.25));
+    int is_spaced_htext = (text_row_groups >= 4 && max_row_grp_h < (int)(s_orig_h * 0.25));
+    int has_spaced_text = (is_spaced_vtext || is_spaced_htext);
+    int has_2d_illust_span = (!has_spaced_text && !is_thin_text_strip && ink_ratio >= 0.06 && max_col_grp_w >= (int)(s_orig_w * 0.30) && max_row_grp_h >= (int)(s_orig_h * 0.30));
+
     if (!oom) {
-        if (is_thin_text_strip && color_ratio < 0.08 && max_blob_orig_ratio < 0.006 && !small_drawing_box) {
+        if (is_non_white_bg) {
+            is_illust = 1;
+            reason_code = 5;
+        } else if (has_dual_side_frame || has_2d_illust_span) {
+            is_illust = 1;
+            reason_code = 2;
+        } else if (is_thin_text_strip && color_ratio < 0.08 && max_blob_orig_ratio < 0.006 && !small_drawing_box) {
             is_illust = 0;
             reason_code = 0;
         } else if (is_compact_graphic && small_drawing_box && !has_substantive_text) {
@@ -377,6 +547,9 @@ static PyObject *py_analyze_page_fast(PyObject *self, PyObject *args) {
                 } else if (!has_substantive_text && !is_thin_text_strip && ink_ratio >= th_ink && midtone_ratio >= th_mid) {
                     is_illust = 1;
                     reason_code = 4;
+                } else if (!has_substantive_text && !is_thin_text_strip && sw >= s_orig_w * 0.15 && sh >= s_orig_h * 0.15 && pale_soft_ratio >= th_pale_soft && pale_soft_ratio >= pale_dark_ratio * 1.8) {
+                    is_illust = 1;
+                    reason_code = 4;
                 }
             }
         }
@@ -384,6 +557,8 @@ static PyObject *py_analyze_page_fast(PyObject *self, PyObject *args) {
 
     if (queue != stack_q) free(queue);
     if (col_ink != stack_colink) free(col_ink);
+    if (col_dark != stack_coldark) free(col_dark);
+    if (row_ink != stack_rowink) free(row_ink);
     if (x_off != stack_xoff) free(x_off);
     free(mask);
     Py_END_ALLOW_THREADS
@@ -835,7 +1010,7 @@ static PyObject *py_find_vertical_split(PyObject *self, PyObject *args) {
                     else if (segs[s].y2 - segs[s].y1 >= h * 0.20 && segs[s].x2 - segs[s].x1 >= w * 0.04) right_non_text_art = 1;
                 }
 
-                if (left_text_cnt >= 1 && !left_non_text_art && right_text_cnt == 0) {
+                if (left_text_cnt >= 1 && !left_non_text_art && (right_text_cnt == 0 || (right_non_text_art == 0 && !rtl))) {
                     int last_txt_idx = -1;
                     for (int s = first_ill - 1; s >= 0; --s) {
                         if (segs[s].is_text) {
@@ -866,7 +1041,7 @@ static PyObject *py_find_vertical_split(PyObject *self, PyObject *args) {
                         ill_x2 = w;
                         found_split = 1;
                     }
-                } else if (right_text_cnt >= 1 && !right_non_text_art && left_text_cnt == 0) {
+                } else if (right_text_cnt >= 1 && !right_non_text_art && (left_text_cnt == 0 || (left_non_text_art == 0 && rtl))) {
                     int first_txt_idx = -1;
                     for (int s = last_ill + 1; s < seg_cnt; ++s) {
                         if (segs[s].is_text) {

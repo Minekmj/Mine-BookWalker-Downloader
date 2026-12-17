@@ -3,6 +3,7 @@ from typing import List, Optional, Tuple
 from PIL import Image
 
 from core.vision.header_cut import cut_header
+from core.vision.fast_detector.margins import fast_should_skip_trim_hollow_rect, fast_trim_bounds
 from core.vision.image_utils import crop_illustration_bounds, crop_side_pct, trim_white_margins
 from core.vision.novel_detector import SplitPart, resolve_split_pages
 from core.vision.part_splitter import auto_separate_parts
@@ -48,10 +49,34 @@ def compute_base_parts(img: Image.Image, is_first_file: bool, is_novel: bool, pa
     )
 
 
+def should_auto_skip_trim(part: SplitPart, params: dict) -> bool:
+    if not bool(params.get("trim_auto_guard", True)):
+        return False
+    img = getattr(part, "image", None)
+    if img is None:
+        img_path = getattr(part, "image_path", None)
+        if img_path is None:
+            return False
+        from core.vision.image_utils import load_image_rgb
+        try:
+            img = load_image_rgb(img_path)
+        except Exception:
+            return False
+    wt = int(params.get("white_threshold", 240))
+    bounds = fast_trim_bounds(img, white_threshold=wt, padding=int(params.get("trim_padding", 1)))
+    if bounds == (0, 0, img.width, img.height):
+        return False
+    return fast_should_skip_trim_hollow_rect(img, bounds, white_threshold=wt)
+
+
 def default_illust_trim_enabled(part: SplitPart, params: dict) -> bool:
     if getattr(part, "is_mini_illust", False):
         return False
-    return bool(params.get("trim_enabled", True))
+    if not bool(params.get("trim_enabled", True)):
+        return False
+    if should_auto_skip_trim(part, params):
+        return False
+    return True
 
 
 def render_illustration_image(
@@ -69,6 +94,11 @@ def render_illustration_image(
             True,
         )
     should_trim = default_illust_trim_enabled(part, params) if trim_override is None else bool(trim_override)
+    if should_trim and bool(params.get("trim_auto_guard", True)) and trim_override is None:
+        wt = int(params.get("white_threshold", 240))
+        bounds = fast_trim_bounds(image, white_threshold=wt, padding=int(params.get("trim_padding", 1)))
+        if bounds != (0, 0, image.width, image.height) and fast_should_skip_trim_hollow_rect(image, bounds, white_threshold=wt):
+            should_trim = False
     if should_trim:
         image = crop_illustration_bounds(image)
         image = trim_white_margins(
@@ -80,6 +110,7 @@ def render_illustration_image(
             white_threshold=int(params.get("white_threshold", 240)),
             padding=int(params.get("trim_padding", 1)),
             extra_px=int(params.get("trim_extra_px", 0)),
+            auto_guard=bool(params.get("trim_auto_guard", True)),
         )
     if side_crop and len(side_crop) == 2:
         image = crop_side_pct(image, float(side_crop[0]), float(side_crop[1]))

@@ -12,7 +12,7 @@ from core.ocr import OCRParagraph, is_scene_break_text
 _SOURCE_CONFIG_KEYS = (
     "split_enabled", "split_skip_first", "split_only_wide", "split_large_images", "read_direction",
     "remove_text_header", "header_cut_mode", "header_top_pct", "footer_bottom_pct", "crop_illustrations",
-    "trim_enabled", "trim_top", "trim_bottom", "trim_left", "trim_right", "trim_padding", "trim_extra_px", "white_threshold",
+    "trim_enabled", "trim_auto_guard", "trim_top", "trim_bottom", "trim_left", "trim_right", "trim_padding", "trim_extra_px", "white_threshold",
     "small_illust_enabled", "trim_before_illust_detect", "illust_sensitivity", "ocr_language", "ocr_orientation",
 )
 _SOURCE_MAP_KEYS = ("classification_overrides", "illust_trim_overrides", "illust_side_crops", "illust_no_merge", "no_auto_separate")
@@ -69,7 +69,7 @@ def build_source_key(settings, source_name, part_index, part, trim_override=None
         10, source_name, part_index, fp, bool(part.is_illustration), bool(part.header_cut_applied),
         bool(getattr(part, "is_mini_illust", False)), bool(_setting(settings, "remove_text_header", True)),
         str(_setting(settings, "header_cut_mode", "auto")), float(_setting(settings, "header_top_pct", 6.0)),
-        effective_trim, bool(_setting(settings, "trim_top", True)), bool(_setting(settings, "trim_bottom", True)),
+        effective_trim, bool(_setting(settings, "trim_auto_guard", True)), bool(_setting(settings, "trim_top", True)), bool(_setting(settings, "trim_bottom", True)),
         bool(_setting(settings, "trim_left", True)), bool(_setting(settings, "trim_right", True)),
         int(_setting(settings, "trim_padding", 1)), int(_setting(settings, "white_threshold", 240)),
         bool(_setting(settings, "small_illust_enabled", True)), bool(_setting(settings, "trim_before_illust_detect", True)),

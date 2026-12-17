@@ -21,6 +21,7 @@ class PageAnalysisWorker(QThread):
         parent=None,
         max_workers: int = 4,
         cache_dir: Optional[Path] = None,
+        skip_indices: Optional[set] = None,
     ):
         super().__init__(parent)
         self._files = list(files)
@@ -29,6 +30,7 @@ class PageAnalysisWorker(QThread):
         self._start = max(0, min(start_index, len(self._files) - 1)) if self._files else 0
         self._max_workers = max(1, min(16, int(max_workers)))
         self._cache_dir = Path(cache_dir) if cache_dir is not None else None
+        self._skip_indices = set(skip_indices) if skip_indices else set()
         self._cancelled = False
 
     def cancel(self):
@@ -73,12 +75,13 @@ class PageAnalysisWorker(QThread):
         total = len(self._files)
         if total == 0:
             return
-        idx0, parts0 = self._analyze_one(self._start)
-        if self._cancelled:
-            return
-        if parts0 is not None:
-            self.page_ready.emit(idx0, parts0)
-        rest = list(range(self._start + 1, total)) + list(range(0, self._start))
+        if self._start not in self._skip_indices:
+            idx0, parts0 = self._analyze_one(self._start)
+            if self._cancelled:
+                return
+            if parts0 is not None:
+                self.page_ready.emit(idx0, parts0)
+        rest = [i for i in (list(range(self._start + 1, total)) + list(range(0, self._start))) if i not in self._skip_indices]
         if not rest:
             return
         with ThreadPoolExecutor(max_workers=self._max_workers) as executor:

@@ -76,6 +76,7 @@ class SettingsMixin():
             self.chk_split_skip_first,
             self.chk_split_large,
             self.chk_trim,
+            self.chk_trim_auto_guard,
             self.chk_remove_header,
             self.combo_header_cut,
             self.spin_header_top,
@@ -215,6 +216,7 @@ class SettingsMixin():
         self.btn_side_crop_apply.setVisible(False)
         self.btn_side_crop_cancel.setVisible(False)
         self.chk_trim.setEnabled(is_novel)
+        self.chk_trim_auto_guard.setEnabled(is_novel)
         self.chk_small_illust.setEnabled(is_novel)
         self.chk_trim_before_illust.setEnabled(is_novel)
         self.chk_remove_header.setEnabled(is_novel)
@@ -289,6 +291,7 @@ class SettingsMixin():
             "split_skip_first": self.chk_split_skip_first.isChecked(),
             "split_large_images": self.chk_split_large.isChecked(),
             "trim_enabled": self.chk_trim.isChecked(),
+            "trim_auto_guard": self.chk_trim_auto_guard.isChecked(),
             "small_illust_enabled": self.chk_small_illust.isChecked(),
             "trim_before_illust_detect": self.chk_trim_before_illust.isChecked(),
             "remove_text_header": self.chk_remove_header.isChecked(),
@@ -321,6 +324,7 @@ class SettingsMixin():
         self.chk_split_skip_first.setChecked(bool(s.get("split_skip_first", True)))
         self.chk_split_large.setChecked(bool(s.get("split_large_images", False)))
         self.chk_trim.setChecked(bool(s.get("trim_enabled", True)))
+        self.chk_trim_auto_guard.setChecked(bool(s.get("trim_auto_guard", True)))
         self.chk_small_illust.setChecked(bool(s.get("small_illust_enabled", True)))
         self.chk_trim_before_illust.setChecked(bool(s.get("trim_before_illust_detect", True)))
 

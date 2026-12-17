@@ -119,6 +119,7 @@ class ProcessWorker(EntryMixin, NovelMixin, ReviewMixin, QThread):
             "small_illust_enabled": self.opts.small_illust_enabled,
             "trim_before_illust_detect": self.opts.trim_before_illust_detect,
             "trim_enabled": self.opts.trim_enabled,
+            "trim_auto_guard": self.opts.trim_auto_guard,
             "trim_top": self.opts.trim_top,
             "trim_bottom": self.opts.trim_bottom,
             "trim_left": self.opts.trim_left,

@@ -16,6 +16,7 @@ class ProcessOptions:
     split_large_images: bool = False
     read_direction: str = "RTL"
     trim_enabled: bool = True
+    trim_auto_guard: bool = True
     trim_top: bool = True
     trim_bottom: bool = True
     trim_left: bool = True

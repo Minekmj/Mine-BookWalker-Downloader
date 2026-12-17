@@ -16,6 +16,7 @@ class EpubDesignConfig:
     register_dividers_in_toc: bool = False
     chapter_page_break: bool = True
     illust_page_break: bool = True
+    illust_separate_page: bool = False
     cover_enabled: bool = True
 
     @classmethod
@@ -35,6 +36,7 @@ class EpubDesignConfig:
             register_dividers_in_toc=bool(d.get("epub_register_dividers_in_toc", False)),
             chapter_page_break=bool(d.get("epub_chapter_page_break", True)),
             illust_page_break=bool(d.get("epub_illust_page_break", True)),
+            illust_separate_page=bool(d.get("epub_illust_separate_page", False)),
             cover_enabled=bool(d.get("epub_cover_enabled", True)),
         )
 
