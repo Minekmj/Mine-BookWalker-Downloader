@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QFileDialog, QLabel
 
 from core.vision.image_utils import image_fingerprint, list_images_in_folder
 from core.vision.novel_detector import SplitPart
-from core.config.paths import DIR_OUT, OUT_IMG
+from core.config.paths import DIR_EPUB, DIR_OUT, OUT_IMG
 from ui.dialogs.folder_select_dialog import FolderSelectDialog
 from ui.dialogs.settings_dialog import AdvancedSettingsDialog
 from ui.workers.preview_worker import FolderModeWorker
@@ -26,6 +26,7 @@ class SettingsMixin():
             OUT_IMG,
             sensitivity=str(self.adv.get("illust_sensitivity", "normal")),
             adv=self.adv,
+            epub_dir=DIR_EPUB,
             parent=self,
         )
         if not dlg.exec() or not dlg.selected_folder:

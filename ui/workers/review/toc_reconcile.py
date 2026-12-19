@@ -23,6 +23,17 @@ class TocReconcileWorkerMixin:
                 if p_no > 0:
                     empty_pages[p_no] = empty_pages.get(p_no, 0) + 1
         suspect_pages = {p_no for p_no, cnt in empty_pages.items() if cnt >= 2}
+        for entry in ordered:
+            if entry.get("type") != "text":
+                continue
+            p_no = int(entry.get("page_no", 0))
+            if p_no <= 0:
+                continue
+            paras = _ordered_paragraphs(entry.get("paragraphs", []))
+            if not paras:
+                continue
+            if is_printed_toc_page(paras) and any(pr.is_heading or pr.is_toc_candidate for pr in paras if not pr.is_scene_break):
+                suspect_pages.add(p_no)
         if not suspect_pages:
             return ordered, chapters
         fixed = 0
@@ -171,6 +182,8 @@ class TocReconcileWorkerMixin:
                 if not entry:
                     continue
                 paragraphs = _ordered_paragraphs(entry.get("paragraphs", []))
+                if is_printed_toc_page(paragraphs):
+                    continue
                 if not (0 <= para_index < len(paragraphs)):
                     continue
                 target_p = paragraphs[para_index]
@@ -418,10 +431,67 @@ class TocReconcileWorkerMixin:
             return ordered, chapters
 
         by_page = {int(entry.get("page_no", 0)): entry for entry in ordered}
+        toc_reason_pages = set()
+        page_dup_counts = {}
+        for grp in dup_groups:
+            for cand in grp["candidates"]:
+                p_no_c = int(cand["page_no"])
+                p_idx_c = int(cand["para_index"])
+                if cand.get("type") == "text":
+                    page_dup_counts[p_no_c] = page_dup_counts.get(p_no_c, 0) + 1
+                    _, rsn_c = decisions_map.get((p_no_c, p_idx_c), ("keep", ""))
+                    if any(tok in (rsn_c or "") for tok in ("목차 페이지", "목차페이지", "目次", "목차 항목", "목차에 나열", "목차에 있는")):
+                        toc_reason_pages.add(p_no_c)
+        for p_no_c, cnt_c in page_dup_counts.items():
+            if cnt_c >= 3:
+                ent_chk = by_page.get(p_no_c)
+                if ent_chk and ent_chk.get("type") == "text":
+                    paras_chk = _ordered_paragraphs(ent_chk.get("paragraphs", []))
+                    has_narr = any(
+                        len(_clean_ruby(pr.plain_text).strip()) > 65 or _clean_ruby(pr.plain_text).strip().endswith(("。", "」", "』"))
+                        for pr in paras_chk if not pr.is_scene_break
+                    )
+                    if not has_narr:
+                        toc_reason_pages.add(p_no_c)
+
         fixed = 0
         touched_pages = {}
+        converted_toc_pages = set()
+        for p_toc in sorted(toc_reason_pages):
+            ent_toc = by_page.get(p_toc)
+            if not ent_toc or ent_toc.get("type") != "text":
+                continue
+            paras_toc = _ordered_paragraphs(ent_toc.get("paragraphs", []))
+            if not paras_toc:
+                continue
+            changed_toc = False
+            for idx_t, pr_t in enumerate(paras_toc):
+                if pr_t.is_scene_break:
+                    continue
+                if pr_t.is_heading or pr_t.is_toc_candidate or not pr_t.is_toc_entry:
+                    pr_t.is_heading = False
+                    pr_t.heading_level = 0
+                    pr_t.is_toc_candidate = False
+                    pr_t.is_bic_candidate = False
+                    if idx_t == 0 and is_toc_title_text(_clean_ruby(pr_t.plain_text).strip()):
+                        pr_t.block_type = "toc_title"
+                        pr_t.is_toc_entry = False
+                    else:
+                        pr_t.block_type = "toc_entry"
+                        pr_t.is_toc_entry = True
+                    changed_toc = True
+            if changed_toc:
+                ent_toc["paragraphs"] = paras_toc
+                converted_toc_pages.add(p_toc)
+                fixed += 1
+                msg_toc = "[중복 목차 → 인쇄 목차 보존] 목차 페이지로 판정되어 행 삭제 대신 toc_entry로 변환"
+                touched_pages.setdefault(p_toc, []).append(msg_toc)
+                self.log.emit(f"[중복 목차 → 인쇄 목차 보존] p{p_toc}: 삭제하지 않고 toc_entry로 보존")
+
         for grp in dup_groups:
             for cand in sorted(grp["candidates"], key=lambda c: -int(c["para_index"])):
+                if int(cand["page_no"]) in toc_reason_pages:
+                    continue
                 p_no = cand["page_no"]
                 p_idx = cand["para_index"]
                 act, reason = decisions_map.get((p_no, p_idx), ("keep", ""))
@@ -463,14 +533,27 @@ class TocReconcileWorkerMixin:
                         touched_pages.setdefault(p_no, []).append(msg)
                         self.log.emit(f"[중복 목차 AI 판정 · 하강] p{p_no}: '{t_disp}'" + (f" ({reason})" if reason else ""))
                     elif act == "delete":
-                        paras.pop(p_idx)
-                        for idx_u, p_u in enumerate(paras):
-                            p_u.reading_order = idx_u
-                        entry["paragraphs"] = paras
-                        fixed += 1
-                        msg = f"[중복 목차 AI 판정 · 삭제] '{t_disp}' 행 삭제" + (f" ({reason})" if reason else "")
-                        touched_pages.setdefault(p_no, []).append(msg)
-                        self.log.emit(f"[중복 목차 AI 판정 · 삭제] p{p_no}: '{t_disp}'" + (f" ({reason})" if reason else ""))
+                        if is_printed_toc_page(paras) or any(tok in (reason or "") for tok in ("목차", "目次")):
+                            pr.is_heading = False
+                            pr.heading_level = 0
+                            pr.block_type = "toc_entry"
+                            pr.is_toc_entry = True
+                            pr.is_toc_candidate = False
+                            pr.is_bic_candidate = False
+                            entry["paragraphs"] = paras
+                            fixed += 1
+                            msg = f"[중복 목차 AI 판정 · 목차 보존] '{t_disp}' → toc_entry" + (f" ({reason})" if reason else "")
+                            touched_pages.setdefault(p_no, []).append(msg)
+                            self.log.emit(f"[중복 목차 AI 판정 · 목차 보존] p{p_no}: '{t_disp}'" + (f" ({reason})" if reason else ""))
+                        else:
+                            paras.pop(p_idx)
+                            for idx_u, p_u in enumerate(paras):
+                                p_u.reading_order = idx_u
+                            entry["paragraphs"] = paras
+                            fixed += 1
+                            msg = f"[중복 목차 AI 판정 · 삭제] '{t_disp}' 행 삭제" + (f" ({reason})" if reason else "")
+                            touched_pages.setdefault(p_no, []).append(msg)
+                            self.log.emit(f"[중복 목차 AI 판정 · 삭제] p{p_no}: '{t_disp}'" + (f" ({reason})" if reason else ""))
 
         for p_no, msgs in touched_pages.items():
             ent_u = by_page.get(p_no)

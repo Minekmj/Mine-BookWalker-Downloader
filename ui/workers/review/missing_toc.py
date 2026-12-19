@@ -107,6 +107,8 @@ class MissingTocWorkerMixin:
                 by_page[p_no] = new_ent
         elif ent is not None and ent.get("type") == "text":
             paras = _ordered_paragraphs(ent.get("paragraphs", []))
+            if is_printed_toc_page(paras):
+                return ordered, False
             t_key = _plain_key(title)
             if commands:
                 old_text = self._paragraphs_to_editable_text(paras)

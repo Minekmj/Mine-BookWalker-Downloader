@@ -207,3 +207,15 @@ class AdvancedSettingsDialog(QDialog):
         values.update(self.review_panel.get_config())
         values.update(self.extra_prompts_panel.get_config())
         return values
+
+    def accept(self):
+        self.gemini_panel.stop_workers()
+        super().accept()
+
+    def reject(self):
+        self.gemini_panel.stop_workers()
+        super().reject()
+
+    def closeEvent(self, event):
+        self.gemini_panel.stop_workers()
+        super().closeEvent(event)

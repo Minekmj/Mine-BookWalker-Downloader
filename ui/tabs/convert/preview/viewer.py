@@ -2,7 +2,7 @@ from PySide6.QtWidgets import QMessageBox
 from shiboken6 import isValid
 
 from ui.dialogs.illustration_gallery_dialog import IllustrationGalleryDialog
-from ui.workers.preview_worker import build_gallery_items_for_parts
+from ui.workers.preview_worker import GalleryItemBuildWorker
 
 
 class PreviewViewerMixin:
@@ -322,21 +322,27 @@ class PreviewViewerMixin:
             return
         if file_idx < 0 or file_idx >= len(self._preview_files):
             return
-        by_file, scanned = self._ensure_gallery_cache()
-        items = build_gallery_items_for_parts(
-            file_path=self._preview_files[file_idx],
+        self._ensure_gallery_cache()
+        worker = GalleryItemBuildWorker(
             file_idx=file_idx,
-            parts=parts,
+            file_path=self._preview_files[file_idx],
+            resolved_parts=list(parts),
             r_params=self._render_params(),
-            trim_overrides=self._illust_trim_overrides,
+            trim_overrides=dict(self._illust_trim_overrides),
+            parent=self,
         )
-        by_file[file_idx] = items
-        scanned.add(file_idx)
-
-        dlg = getattr(self, "_gallery_dialog", None)
-        if dlg is not None and isValid(dlg) and dlg.isVisible():
-            dlg.sync_file_items(file_idx, items)
-            dlg.set_active_page(file_idx, sub_idx)
+        def _on_ready(f_idx: int, items: list, s_idx=sub_idx):
+            by_file, scanned = self._ensure_gallery_cache()
+            by_file[f_idx] = items
+            scanned.add(f_idx)
+            dlg = getattr(self, "_gallery_dialog", None)
+            if dlg is not None and isValid(dlg) and dlg.isVisible():
+                dlg.sync_file_items(f_idx, items)
+                dlg.set_active_page(f_idx, s_idx)
+        worker.items_ready.connect(_on_ready)
+        worker.finished.connect(worker.deleteLater)
+        self._track_bg_worker(worker)
+        worker.start()
 
     def _on_gallery_file_scanned(self, file_idx: int, items: list):
         by_file, scanned = self._ensure_gallery_cache()

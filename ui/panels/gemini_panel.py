@@ -1,3 +1,4 @@
+from PySide6.QtCore import QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -12,6 +13,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from shiboken6 import isValid
 
 from core.gemini import list_gemini_models
 
@@ -21,10 +23,32 @@ GEMINI_MODEL_PRESETS = [
     "gemini-3.5-flash-lite",
 ]
 
+
+class GeminiModelFetchWorker(QThread):
+    loaded = Signal(int, list, bool)
+    failed = Signal(int, str, bool)
+
+    def __init__(self, request_id: int, api_key: str, use_cache: bool, manual: bool, parent=None):
+        super().__init__(parent)
+        self._request_id = request_id
+        self._api_key = api_key
+        self._use_cache = use_cache
+        self._manual = manual
+
+    def run(self):
+        try:
+            models = list_gemini_models(self._api_key, use_cache=self._use_cache)
+            self.loaded.emit(self._request_id, list(models or []), self._manual)
+        except Exception as exc:
+            self.failed.emit(self._request_id, str(exc), self._manual)
+
+
 class GeminiPanel(QWidget):
     def __init__(self, initial_settings: dict, key_source=None, parent=None):
         super().__init__(parent)
         self._key_source = key_source
+        self._model_worker = None
+        self._model_req_id = 0
         root = QVBoxLayout(self)
         root.setSpacing(8)
 
@@ -43,6 +67,9 @@ class GeminiPanel(QWidget):
         model_row = QHBoxLayout()
         model_row.addWidget(self.combo_model, 1)
         model_row.addWidget(self.btn_fetch_models)
+
+        self.lbl_model_status = QLabel("")
+        self.lbl_model_status.setObjectName("hintLabel")
 
         self.spin_rpm = QSpinBox()
         self.spin_rpm.setRange(1, 10000)
@@ -73,18 +100,19 @@ class GeminiPanel(QWidget):
 
         cg.addWidget(QLabel("모델"), 0, 0)
         cg.addLayout(model_row, 0, 1, 1, 3)
-        cg.addWidget(QLabel("키당 RPM"), 1, 0)
-        cg.addWidget(self.spin_rpm, 1, 1)
-        cg.addWidget(QLabel("동시 요청"), 1, 2)
-        cg.addWidget(self.spin_concurrent, 1, 3)
-        cg.addWidget(QLabel("묶음 장수"), 2, 0)
-        cg.addWidget(self.spin_batch, 2, 1)
-        cg.addWidget(QLabel("시작 온도"), 2, 2)
-        cg.addWidget(self.spin_temp, 2, 3)
-        cg.addWidget(QLabel("최대 재시도"), 3, 0)
-        cg.addWidget(self.spin_retries, 3, 1)
-        cg.addWidget(QLabel("누적 온도 증가"), 3, 2)
-        cg.addWidget(self.spin_temp_step, 3, 3)
+        cg.addWidget(self.lbl_model_status, 1, 1, 1, 3)
+        cg.addWidget(QLabel("키당 RPM"), 2, 0)
+        cg.addWidget(self.spin_rpm, 2, 1)
+        cg.addWidget(QLabel("동시 요청"), 2, 2)
+        cg.addWidget(self.spin_concurrent, 2, 3)
+        cg.addWidget(QLabel("묶음 장수"), 3, 0)
+        cg.addWidget(self.spin_batch, 3, 1)
+        cg.addWidget(QLabel("시작 온도"), 3, 2)
+        cg.addWidget(self.spin_temp, 3, 3)
+        cg.addWidget(QLabel("최대 재시도"), 4, 0)
+        cg.addWidget(self.spin_retries, 4, 1)
+        cg.addWidget(QLabel("누적 온도 증가"), 4, 2)
+        cg.addWidget(self.spin_temp_step, 4, 3)
         root.addWidget(g_cfg)
 
         g_z = QGroupBox("Z-Score")
@@ -112,51 +140,81 @@ class GeminiPanel(QWidget):
 
         root.addStretch()
         self.set_config(initial_settings)
-        from PySide6.QtCore import QTimer
-        QTimer.singleShot(50, self._auto_fetch_models)
+        QTimer.singleShot(80, self._auto_fetch_models)
+
+    def stop_workers(self):
+        self._model_req_id += 1
+        worker = self._model_worker
+        self._model_worker = None
+        if worker is not None:
+            try:
+                if isValid(worker) and worker.isRunning():
+                    worker.quit()
+            except RuntimeError:
+                pass
+
+    def _start_model_fetch(self, api_key: str, use_cache: bool, manual: bool):
+        self._model_req_id += 1
+        req_id = self._model_req_id
+        self.btn_fetch_models.setEnabled(False)
+        self.lbl_model_status.setText("API 모델 목록을 비동기로 확인하는 중…")
+
+        worker = GeminiModelFetchWorker(req_id, api_key, use_cache=use_cache, manual=manual, parent=self)
+        worker.loaded.connect(self._on_models_loaded)
+        worker.failed.connect(self._on_models_failed)
+        worker.finished.connect(worker.deleteLater)
+        self._model_worker = worker
+        worker.start()
+
+    def _on_models_loaded(self, req_id: int, models: list, manual: bool):
+        if req_id != self._model_req_id:
+            return
+        self._model_worker = None
+        self.btn_fetch_models.setEnabled(True)
+        if not models:
+            self.lbl_model_status.setText("사용 가능한 모델이 없습니다.")
+            if manual:
+                QMessageBox.information(self, "안내", "사용 가능한 Gemini 모델을 찾지 못했습니다.")
+            return
+        cur = self.combo_model.currentText().strip()
+        self.combo_model.blockSignals(True)
+        self.combo_model.clear()
+        for m in models:
+            self.combo_model.addItem(m, m)
+        if cur in models:
+            self.combo_model.setCurrentText(cur)
+        elif cur and not manual:
+            self.combo_model.setCurrentText(cur)
+        elif "gemini-3.1-flash-lite" in models:
+            self.combo_model.setCurrentText("gemini-3.1-flash-lite")
+        self.combo_model.blockSignals(False)
+        self.lbl_model_status.setText(f"모델 {len(models)}개 확인 완료")
+        if manual:
+            QMessageBox.information(self, "조회 완료", f"{len(models)}개 모델을 불러왔습니다.")
+
+    def _on_models_failed(self, req_id: int, err: str, manual: bool):
+        if req_id != self._model_req_id:
+            return
+        self._model_worker = None
+        self.btn_fetch_models.setEnabled(True)
+        short = err.strip().splitlines()[0][:80] if err else "오류"
+        self.lbl_model_status.setText(f"모델 조회 실패: {short}")
+        if manual:
+            QMessageBox.warning(self, "모델 조회 실패", err)
 
     def _auto_fetch_models(self):
         keys = self._key_source.keys() if self._key_source is not None else []
         if not keys:
+            self.lbl_model_status.setText("API 키를 등록하면 모델 목록을 자동으로 확인합니다.")
             return
-        try:
-            models = list_gemini_models(keys[0], use_cache=True)
-            if not models:
-                return
-            cur = self.combo_model.currentText().strip()
-            self.combo_model.blockSignals(True)
-            self.combo_model.clear()
-            for m in models:
-                self.combo_model.addItem(m, m)
-            if cur:
-                self.combo_model.setCurrentText(cur)
-            self.combo_model.blockSignals(False)
-        except Exception:
-            pass
+        self._start_model_fetch(keys[0], use_cache=True, manual=False)
 
     def _fetch_models(self):
         keys = self._key_source.keys() if self._key_source is not None else []
         if not keys:
             QMessageBox.warning(self, "안내", "먼저 Gemini API 키를 1개 이상 입력하세요.")
             return
-        try:
-            models = list_gemini_models(keys[0], use_cache=False)
-            if not models:
-                QMessageBox.information(self, "안내", "사용 가능한 Gemini 모델을 찾지 못했습니다.")
-                return
-            cur = self.combo_model.currentText().strip()
-            self.combo_model.blockSignals(True)
-            self.combo_model.clear()
-            for m in models:
-                self.combo_model.addItem(m, m)
-            if cur in models:
-                self.combo_model.setCurrentText(cur)
-            elif "gemini-3.1-flash-lite" in models:
-                self.combo_model.setCurrentText("gemini-3.1-flash-lite")
-            self.combo_model.blockSignals(False)
-            QMessageBox.information(self, "조회 완료", f"{len(models)}개 모델을 불러왔습니다.")
-        except Exception as exc:
-            QMessageBox.warning(self, "모델 조회 실패", str(exc))
+        self._start_model_fetch(keys[0], use_cache=False, manual=True)
 
     def get_config(self) -> dict:
         self.spin_rpm.interpretText()

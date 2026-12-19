@@ -2,8 +2,20 @@ from PySide6.QtCore import QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QGroupBox, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
 
-version = "v0.3.1"
+version = "v0.3.2"
 update = """
+__v0.3.2__
+변경
+    * 삽화 인식 강화
+    * 폴더 선택 스크롤 자연스럽게 변경
+    
+추가
+    * EPUB 생성 시 삽화 페이지 나누기 옵션 추가
+        * 이미지 to EPUB 설정 > EPUB 디자인 > 삽화를 별도 페이지로 분리
+    * 시리즈 기능 도입
+        * 다운로드한 작품을 시리즈로 묶음
+    * EPUB / PDF / ZIP 파일 생성 여부 표시
+    
 __v0.3.1__
 변경
     * 재시도가 제대로 작동하지 않는 문제 해결

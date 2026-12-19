@@ -13,7 +13,7 @@ from core.vision.novel_detector import SplitPart
 from ui.workers.analysis_worker import PageAnalysisWorker
 from PIL import Image
 from ui.workers.preview_worker import (
-    build_gallery_items_for_parts,
+    GalleryItemBuildWorker,
     PreviewPreloadWorker,
     PreviewRenderWorker,
     PreviewSearchWorker,
@@ -491,25 +491,31 @@ class PreviewCacheMixin:
         if dlg is not None and isValid(dlg) and dlg.isVisible() and self._is_novel():
             by_file, scanned = self._ensure_gallery_cache()
             if index not in scanned:
-                resolved = resolve_parts_for_file(
-                    base_parts=parts,
-                    file_path=self._preview_files[index],
+                worker = GalleryItemBuildWorker(
                     file_idx=index,
-                    is_novel=True,
-                    split_large_images=self._effective_split_large_images(),
-                    classification_overrides=self._classification_overrides,
-                    illust_no_merge=self._illust_no_merge,
-                    illust_side_crops=self._illust_side_crops,
-                    side_crop_editing=False,
-                    cur_file_idx=-1,
-                )
-                items = build_gallery_items_for_parts(
                     file_path=self._preview_files[index],
-                    file_idx=index,
-                    parts=resolved,
+                    base_parts=list(parts),
+                    resolve_kwargs={
+                        "is_novel": True,
+                        "split_large_images": self._effective_split_large_images(),
+                        "classification_overrides": dict(self._classification_overrides),
+                        "illust_no_merge": dict(self._illust_no_merge),
+                        "illust_side_crops": dict(self._illust_side_crops),
+                        "side_crop_editing": False,
+                        "cur_file_idx": -1,
+                    },
                     r_params=self._render_params(),
-                    trim_overrides=self._illust_trim_overrides,
+                    trim_overrides=dict(self._illust_trim_overrides),
+                    parent=self,
                 )
-                by_file[index] = items
-                scanned.add(index)
-                dlg.sync_file_items(index, items)
+                def _on_ready(f_idx: int, items: list):
+                    bf, sc = self._ensure_gallery_cache()
+                    bf[f_idx] = items
+                    sc.add(f_idx)
+                    d = getattr(self, "_gallery_dialog", None)
+                    if d is not None and isValid(d) and d.isVisible():
+                        d.sync_file_items(f_idx, items)
+                worker.items_ready.connect(_on_ready)
+                worker.finished.connect(worker.deleteLater)
+                self._track_bg_worker(worker)
+                worker.start()

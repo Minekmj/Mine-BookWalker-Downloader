@@ -812,7 +812,7 @@ def build_gallery_items_for_parts(
             return items
         thumb = display_img.copy()
         thumb.thumbnail((240, 320), Image.Resampling.BILINEAR)
-        qimg = pil_to_qimage(thumb)
+        qimg = _make_rounded_thumb_qimage(pil_to_qimage(thumb), 184, 148, 9)
         if cancelled_fn and cancelled_fn():
             return items
         items.append(
@@ -826,6 +826,85 @@ def build_gallery_items_for_parts(
             }
         )
     return items
+
+
+
+def _make_rounded_thumb_qimage(qimg, target_w: int = 184, target_h: int = 148, radius: int = 9):
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath
+    canvas = QImage(target_w, target_h, QImage.Format.Format_ARGB32_Premultiplied)
+    canvas.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(canvas)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+    clip_path = QPainterPath()
+    clip_path.addRoundedRect(0.0, 0.0, float(target_w), float(target_h), float(radius), float(radius))
+    painter.setClipPath(clip_path)
+    painter.fillRect(0, 0, target_w, target_h, QColor("#181920"))
+    if qimg is not None and not qimg.isNull():
+        scaled = qimg.scaled(
+            target_w,
+            target_h,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        dx = (target_w - scaled.width()) // 2
+        dy = (target_h - scaled.height()) // 2
+        painter.drawImage(dx, dy, scaled)
+    painter.end()
+    return canvas
+
+
+class GalleryItemBuildWorker(QThread):
+    items_ready = Signal(int, list)
+
+    def __init__(
+        self,
+        file_idx: int,
+        file_path: Path,
+        base_parts=None,
+        resolved_parts=None,
+        resolve_kwargs: Optional[Dict] = None,
+        r_params: Optional[Dict] = None,
+        trim_overrides: Optional[Dict] = None,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self._file_idx = file_idx
+        self._file_path = file_path
+        self._base_parts = base_parts
+        self._resolved_parts = resolved_parts
+        self._resolve_kwargs = dict(resolve_kwargs or {})
+        self._r_params = dict(r_params or {})
+        self._trim_overrides = dict(trim_overrides or {})
+        self._cancelled = False
+
+    def cancel(self):
+        self._cancelled = True
+
+    def run(self):
+        if self._cancelled:
+            return
+        parts = self._resolved_parts
+        if parts is None and self._base_parts is not None:
+            parts = resolve_parts_for_file(
+                base_parts=self._base_parts,
+                file_path=self._file_path,
+                file_idx=self._file_idx,
+                **self._resolve_kwargs,
+            )
+        if not parts or self._cancelled:
+            return
+        items = build_gallery_items_for_parts(
+            file_path=self._file_path,
+            file_idx=self._file_idx,
+            parts=parts,
+            r_params=self._r_params,
+            trim_overrides=self._trim_overrides,
+            cancelled_fn=lambda: self._cancelled,
+        )
+        if not self._cancelled:
+            self.items_ready.emit(self._file_idx, items)
 
 
 class IllustrationGalleryWorker(QThread):

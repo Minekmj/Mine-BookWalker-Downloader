@@ -84,8 +84,13 @@ class IllustrationCard(QFrame):
 
     def update_item(self, item: dict):
         qimg = item.get("qimage")
-        src_pm = QPixmap.fromImage(qimg) if qimg is not None and not qimg.isNull() else QPixmap()
-        self._lbl_img.setPixmap(_rounded_pixmap(src_pm, self.THUMB_W, self.THUMB_H, radius=9))
+        if qimg is not None and not qimg.isNull():
+            if qimg.width() == self.THUMB_W and qimg.height() == self.THUMB_H:
+                self._lbl_img.setPixmap(QPixmap.fromImage(qimg))
+            else:
+                self._lbl_img.setPixmap(_rounded_pixmap(QPixmap.fromImage(qimg), self.THUMB_W, self.THUMB_H, radius=9))
+        else:
+            self._lbl_img.setPixmap(_rounded_pixmap(QPixmap(), self.THUMB_W, self.THUMB_H, radius=9))
 
         total_parts = int(item.get("total_parts", 1))
         sub_tag = f" [{self._sub_idx + 1}/{total_parts}]" if total_parts > 1 else ""
