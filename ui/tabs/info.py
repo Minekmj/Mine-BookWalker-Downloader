@@ -2,8 +2,15 @@ from PySide6.QtCore import QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QGroupBox, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
 
-version = "v0.3.2"
+version = "v0.3.3"
 update = """
+__v0.3.3__
+변경
+    * 문단 병합 로직 관련 문제 해결
+        * 일부 문장이 잘리는 문제 해결
+        * 문장이 무분별하게 병합되는 문제 해결
+        * 일부 <strong> 태그가 <h1>이 되는 문제 해결
+        
 __v0.3.2__
 변경
     * 삽화 인식 강화

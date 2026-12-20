@@ -4,7 +4,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
-from core.export.epub.headings import is_chapter_heading, is_printed_toc_page, is_section_heading, is_toc_like_line, is_toc_title_text
+from core.export.epub.headings import is_chapter_heading, is_non_heading_sentence_text, is_printed_toc_page, is_section_heading, is_toc_like_line, is_toc_title_text
 from core.export.epub.patterns import ROMAN_ALONE_RE, SYMBOL_CHAPTER_RE, TOC_TITLE_RE
 from core.export.epub.text_utils import _clean_ruby, _copy_spans, _plain_key, _toc_text
 from core.ocr import OCRParagraph, TextSpan
@@ -290,8 +290,11 @@ def organize_entries_to_chapters(entries: List[Dict], scene_break_style: str = "
                 elif paragraph.is_scene_break:
                     current.items.append({"type": "scene_break", "text": _scene_text(text, scene_break_style), "page_no": page_no})
                 elif paragraph.is_bic_candidate or paragraph.block_type in {"divider", "section_heading", "subheading"}:
-                    item_type = "divider" if (paragraph.is_bic_candidate or paragraph.block_type == "divider" or len(text) <= 12) else "subheading"
-                    current.items.append({"type": item_type, "text": text, "level": max(2, min(3, paragraph.heading_level or 2)), "page_no": page_no})
+                    if is_non_heading_sentence_text(text):
+                        current.items.append({"type": "paragraph", "spans": _copy_spans(paragraph), "page_no": page_no})
+                    else:
+                        item_type = "divider" if (paragraph.is_bic_candidate or paragraph.block_type == "divider" or len(text) <= 12) else "subheading"
+                        current.items.append({"type": item_type, "text": text, "level": max(2, min(3, paragraph.heading_level or 2)), "page_no": page_no})
                 else:
                     current.items.append({"type": "paragraph", "spans": _copy_spans(paragraph), "page_no": page_no})
         flush()

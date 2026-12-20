@@ -6,6 +6,20 @@ from core.export.epub.text_utils import _clean_ruby
 from core.ocr import OCRParagraph
 
 _TOC_DECOR_RE = re.compile(r"[\s\u3000◆◇■□●○◎★☆・\-－―─━┃:.：\[\]【】()（）「」『』]+")
+_PROSE_ENDINGS = ("。", "、", "」", "』", "！", "？", "!", "?", ".", "…")
+
+
+def is_non_heading_sentence_text(text: str) -> bool:
+    t = (text or "").strip()
+    if not t:
+        return False
+    if not t.endswith(("。", "、", "！", "？", "!", "?")):
+        return False
+    if any(pattern.match(t) for pattern in SECTION_PATTERNS):
+        return False
+    if any(pattern.match(t) for pattern in CHAPTER_PATTERNS):
+        return False
+    return True
 
 
 def is_toc_title_text(text: str) -> bool:
@@ -65,13 +79,15 @@ def is_section_heading(para: OCRParagraph, strict_tags: bool = False) -> bool:
     text = _clean_ruby(para.plain_text).strip()
     if not text:
         return False
+    if is_non_heading_sentence_text(text):
+        return False
     if para.is_bic_candidate or para.block_type in {"divider", "section_heading", "subheading"}:
         return True
     if para.is_heading and para.heading_level >= 2:
         return True
     if strict_tags:
         return False
-    if len(text) > 80 or text.endswith(("。", "、", "」", "』")):
+    if len(text) > 80 or text.endswith(_PROSE_ENDINGS):
         return False
     if any(pattern.match(text) for pattern in SECTION_PATTERNS):
         return True

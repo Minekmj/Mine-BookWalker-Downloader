@@ -38,7 +38,7 @@ def is_heading_like_text(text: str) -> bool:
     t = text.strip()
     if not t or len(t) > 45:
         return False
-    if t.endswith(("。", "、", "」", "』")):
+    if t.endswith(("。", "、", "」", "』", "！", "？", "!", "?", ".")):
         return False
     return bool(HEADING_NO_JOIN_RE.match(t))
 

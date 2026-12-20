@@ -7,13 +7,16 @@ from core.ocr.rules import is_heading_like_text, is_scene_break_text
 
 
 _HARD_ENDINGS = (
-    "。", "！", "？", "!", "?",
+    "。", "！", "？", "!", "?", ".",
     "」", "』", "】", "）", ")", "》", "〉", "〕", "”", '"', "’", "'",
     "…", "……", "：", ":", "─", "━", "―", "—",
+    "♡", "♥", "♪", "♫",
 )
+_SENTENCE_ENDINGS = ("。", "！", "？", "!", "?", ".")
+_SIGN_OFF_END_RE = re.compile(r"(?:一同|各位|敬具|以上)$")
 _CLOSING_QUOTE_ENDINGS = ("」", "』", "】", "）", ")", "》", "〉", "〕", "”", '"')
 _POST_QUOTE_CONTINUATIONS = (
-    "、", "。", "！", "？", "!", "?",
+    "、", "。", "！", "？", "!", "?", ".",
     "って", "という", "といった", "と、", "と。",
     "と言", "と思", "と聞", "と見", "と叫", "と呟", "と笑", "と答", "と尋", "と返", "と続", "と頷", "と苦", "と呆",
     "など", "なんか", "なんて", "だけ", "ばかり", "ほど", "くらい", "ぐらい", "まで", "より", "です", "だった",
@@ -36,7 +39,22 @@ _SYMBOL_LINE_PREFIXES = (
 )
 _BULLET_START_RE = re.compile(r"^(?:[0-9０-９]{1,2}[.．、)）]|[・●○■□◆◇★☆※\-－])")
 _KEY_VALUE_LINE_RE = re.compile(r"^[^\s。、「」『』]{1,14}[:：]\s*\S+")
-_JA_CONTINUATION_END_RE = re.compile(r"[、，っッーをはがにへとでのもやかてしばないうくすつぬふむるれだた]$")
+_DATE_HEADER_RE = re.compile(
+    r"^(?:[0-9０-９]{2,4}[年/.\-]\s*)?(?:[〇一二三四五六七八九十0-9０-９]{1,2}月[〇一二三四五六七八九十0-9０-９]{1,2}日|[0-9]{1,2}월\s*[0-9]{1,2}일)"
+    r"(?:\s*[（(][月火水木金土日월화수목금토일][）)])?(?:[\s\u3000]+\S{0,20})?$"
+)
+_JA_CONTINUATION_END_RE = re.compile(
+    r"[、，っッーをはがにへとでのもやかてしばないうくすつぬふむるれだたずりきぎびぴみべけげせぜねめえおさざわ]$"
+)
+_JA_TAIL_START_RE = re.compile(
+    r"^(?:[。、，,！？!?\.…』」）)\]]|(?:だった|でした|ます|です|ない|った|いた|えた|せた|れた|めた|ねた|べた|けた|げた|た|だ|る|う|く|す|つ|ぬ|ふ|む|れ|て|で|に|を|は|が|も|の|へ|や|か|と))"
+)
+_KO_TAIL_START_RE = re.compile(
+    r"^(?:니다|습니다|읍니다|ㅂ니다|였다|었다|았다|됐다|했다|졌다|겠다|이다|이었다|였어요|었어요|았어요|해요|어요|아요|네요|군요|나요|가요|죠|요|다|까|네|지|고|며|서|면|지만|는데|은|는|이|가|을|를|의|에|에서|로|으로|와|과|도|만)"
+    r"(?:[\s.!?…,、。!?'\"”’」』）)]|$)"
+)
+_TINY_PUNCT_TAIL_RE = re.compile(r"^.{1,3}[.。!！?？]$")
+_LEADING_PUNCT_CONTINUATION = (".", "。", "、", "，", ",", "!", "?", "！", "？", "」", "』", "）", ")", "】", "》", "〉", "〕")
 
 
 def _has_unclosed_quote_or_paren(text: str) -> bool:
@@ -68,6 +86,29 @@ def _is_inline_quote_narrative(left: str) -> bool:
     return not left.lstrip().startswith(_INLINE_QUOTE_OPENERS)
 
 
+def _is_date_header(text: str) -> bool:
+    t = text.strip()
+    if not t or len(t) > 32:
+        return False
+    if t.endswith(("。", "、", ".")):
+        return False
+    return bool(_DATE_HEADER_RE.match(t))
+
+
+def _is_strong_continuation_start(right: str) -> bool:
+    if right.startswith(_LEADING_PUNCT_CONTINUATION):
+        return True
+    if right.startswith(_POST_QUOTE_CONTINUATIONS):
+        return True
+    if _KO_TAIL_START_RE.match(right):
+        return True
+    if _JA_TAIL_START_RE.match(right):
+        return True
+    if _TINY_PUNCT_TAIL_RE.match(right):
+        return True
+    return False
+
+
 def _can_join(previous: OCRParagraph, following: OCRParagraph) -> bool:
     if previous.is_scene_break or following.is_scene_break:
         return False
@@ -93,12 +134,26 @@ def _can_join(previous: OCRParagraph, following: OCRParagraph) -> bool:
     right_compact = "".join(right.split())
     if is_heading_like_text(left_compact) or is_heading_like_text(right_compact):
         return False
+    if _is_date_header(left) or _is_date_header(right):
+        return False
     if _KEY_VALUE_LINE_RE.match(left) or _KEY_VALUE_LINE_RE.match(right):
         return False
 
-    has_indent = raw_right.startswith(("　", "  ", "	"))
+    has_indent = raw_right.startswith(("　", "  ", "\t"))
+
+    if _SIGN_OFF_END_RE.search(left):
+        return False
 
     if _has_unclosed_quote_or_paren(left):
+        # Prevent OCR missing closing quote (」) from swallowing following dialogues or paragraphs.
+        if left.endswith(_SENTENCE_ENDINGS):
+            is_short_quote_tail = (
+                len(right_compact) <= 20
+                and not right.startswith(("「", "『"))
+                and right.endswith(("」", "』"))
+            )
+            if right.startswith(("「", "『")) or (len(left_compact) >= 180 and not is_short_quote_tail):
+                return False
         if not has_indent or not left.endswith(_HARD_ENDINGS):
             return True
         return False
@@ -113,19 +168,23 @@ def _can_join(previous: OCRParagraph, following: OCRParagraph) -> bool:
             return True
         return False
 
-    if previous.ends_open:
-        return True
-
     if left.endswith(_CLOSING_QUOTE_ENDINGS):
         if right.startswith(_POST_QUOTE_CONTINUATIONS):
             return True
         if _is_inline_quote_narrative(left) and right.startswith(_SINGLE_PARTICLES_AFTER_INLINE_QUOTE):
             return True
         return False
+
     if left.endswith(_HARD_ENDINGS):
         return False
 
-    if len(left_compact) <= 12 and not _JA_CONTINUATION_END_RE.search(left_compact) and not right.startswith(_POST_QUOTE_CONTINUATIONS):
+    if previous.ends_open:
+        return True
+
+    if _is_strong_continuation_start(right):
+        return True
+
+    if len(left_compact) <= 12 and not _JA_CONTINUATION_END_RE.search(left_compact):
         return False
 
     return True
