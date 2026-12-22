@@ -1,8 +1,37 @@
 from typing import List
 
+import cv2
+import numpy as np
+
 from core.vision.fast_detector import fast_detect_header_cut, fast_find_vertical_split
+from core.vision.fast_detector.layout import _is_monochrome_colored_text_page
 from core.vision.image_utils import crop_top_bottom_pct, is_blank_image
 from core.vision.novel_detector import SplitPart, analyze_novel_page
+
+
+def _looks_like_non_body_art(img, orig_size) -> bool:
+    if img is None or img.width < 10 or img.height < 10:
+        return False
+    rgb = img if img.mode == "RGB" else img.convert("RGB")
+    scale = min(1.0, 640.0 / max(rgb.width, rgb.height))
+    small = rgb.resize((max(1, int(rgb.width * scale)), max(1, int(rgb.height * scale)))) if scale < 1.0 else rgb
+    arr = np.asarray(small)
+    diff = np.max(arr, axis=2).astype(np.int16) - np.min(arr, axis=2).astype(np.int16)
+    color_ratio = float(np.mean(diff > 24))
+    if color_ratio >= 0.02 and not _is_monochrome_colored_text_page(rgb, orig_size=orig_size):
+        return True
+    gray = cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY)
+    fg = ((gray < 210) | (diff > 24)).astype(np.uint8)
+    n_labels, _, stats, _ = cv2.connectedComponentsWithStats(fg, connectivity=8)
+    if n_labels > 1:
+        bh, bw = arr.shape[:2]
+        areas = stats[1:, cv2.CC_STAT_AREA]
+        heights = stats[1:, cv2.CC_STAT_HEIGHT]
+        widths = stats[1:, cv2.CC_STAT_WIDTH]
+        for a, ch, cw in zip(areas, heights, widths):
+            if ch > bh * 0.14 and cw > bw * 0.06 and a > (bw * bh) * 0.008:
+                return True
+    return False
 
 
 def _split_one_pass(
@@ -43,6 +72,29 @@ def _split_one_pass(
     if not ill_analysis.is_illustration:
         return [part]
     text_img = part.image.crop((text_box[0], 0, text_box[2], part.image.height))
+    text_analysis = analyze_novel_page(
+        text_img,
+        sensitivity=sensitivity,
+        small_illust=small_illust,
+        orig_size=part.image.size,
+    )
+    if text_analysis.is_illustration or (part.is_illustration and _looks_like_non_body_art(text_img, part.image.size)):
+        if part.is_illustration:
+            return [part]
+        return [
+            SplitPart(
+                part.image,
+                part.split_note,
+                True,
+                "양쪽 모두 삽화 감지",
+                header_cut_applied=part.header_cut_applied,
+                detected_header_cut_y=part.detected_header_cut_y,
+                is_mini_illust=part.is_mini_illust,
+                image_path=part.image_path,
+                fingerprint=part.fingerprint,
+                is_blank=part.is_blank,
+            )
+        ]
 
     ill_part = SplitPart(
         ill_img,

@@ -35,18 +35,25 @@ class RunMixin():
     def _update_backup_status(self, *_):
         if not self._is_novel():
             self._set_backup_status("백업: 라노벨 모드에서 사용", "백업 이어하기는 라노벨 EPUB 변환에서 사용합니다.")
+            if hasattr(self, "btn_epub_only"):
+                self.btn_epub_only.setVisible(False)
             return
         input_text = self.input_edit.text().strip()
         input_dir = Path(input_text) if input_text else None
         title = self.book_title_edit.text().strip() or (input_dir.name if input_dir else "")
         if not title:
             self._set_backup_status("백업 없음", "책 제목 또는 원본 폴더를 지정하세요.")
+            if hasattr(self, "btn_epub_only"):
+                self.btn_epub_only.setVisible(False)
             return
         backup_json = DIR_BACK_OCR / title / "ocr_backup.json"
-        if backup_json.is_file():
+        has_backup = backup_json.is_file()
+        if has_backup:
             self._set_backup_status("백업 있음", str(backup_json), "ok")
         else:
             self._set_backup_status("백업 없음", f"백업 파일이 없습니다.\n{backup_json}")
+        if hasattr(self, "btn_epub_only"):
+            self.btn_epub_only.setVisible(has_backup)
 
     def _toggle_run_action(self):
         if self.worker and self.worker.isRunning():
@@ -123,7 +130,7 @@ class RunMixin():
             header_top_pct=self.spin_header_top.value(), header_cut_mode=str(self.combo_header_cut.currentData()), footer_bottom_pct=0.0,
             gemini_api_keys=str(self.adv.get("gemini_api_keys", "")), gemini_model=str(self.adv.get("gemini_model", "gemini-3.1-flash-lite")),
             gemini_rpm=int(self.adv.get("gemini_rpm", 10)), gemini_batch_size=max(1, min(30, int(self.adv.get("gemini_batch_size", 4)))),
-            gemini_max_concurrent=int(self.adv.get("gemini_max_concurrent", 4)), gemini_temperature=float(self.adv.get("gemini_temperature", 0.1)),
+            gemini_max_concurrent=int(self.adv.get("gemini_max_concurrent", 4)), gemini_thinking_level=str(self.adv.get("gemini_thinking_level", "HIGH")), gemini_temperature=float(self.adv.get("gemini_temperature", 0.1)),
             gemini_temp_step=float(self.adv.get("gemini_temp_step", 0.4)), gemini_max_retries=int(self.adv.get("gemini_max_retries", 3)),
             gemini_z_threshold=float(self.adv.get("gemini_z_threshold", 2.5)), gemini_z_retry=bool(self.adv.get("gemini_z_retry", False)), gemini_retry_line_mismatch=bool(self.adv.get("gemini_retry_line_mismatch", False)), gemini_line_mismatch_batch_size=max(1, min(20, int(self.adv.get("gemini_line_mismatch_batch_size", 1)))),
             gemini_on_fail_action=str(self.adv.get("gemini_on_fail_action", "ask")), gemini_final_review=bool(self.adv.get("gemini_final_review", True)),
@@ -137,12 +144,15 @@ class RunMixin():
             gemini_illust_toc_batch_size=max(1, min(20, int(self.adv.get("gemini_illust_toc_batch_size", 5)))),
             gemini_missing_toc_batch_size=max(1, min(20, int(self.adv.get("gemini_missing_toc_batch_size", 8)))),
             extra_prompts={k: str(self.adv.get(k, "") or "").strip() for k in ("prompt_extra_ocr", "prompt_extra_content_review", "prompt_extra_verify_commands", "prompt_extra_plus_verify", "prompt_extra_page_check", "prompt_extra_toc_reconcile", "prompt_extra_illust_toc", "prompt_extra_missing_toc", "prompt_extra_structure_audit")},
+            ocr_image_quality=str(self.adv.get("ocr_image_quality", "lossless")),
+            ocr_enable_ruby=bool(self.adv.get("ocr_enable_ruby", True)),
+            ocr_enable_strong=bool(self.adv.get("ocr_enable_strong", True)),
             illust_sensitivity=str(self.adv.get("illust_sensitivity", "normal")), scene_break_style=str(self.adv.get("scene_break_style", "stars")),
             resume_from_backup=bool(self.adv.get("resume_from_backup", True)), book_title=title, make_epub=bool(self.adv.get("make_epub", True)),
             epub_writing_mode=str(self.adv.get("epub_writing_mode", "horizontal")), epub_design=dict(self.adv), save_txt_folder=bool(self.adv.get("save_txt_folder", True)),
             cover_crop_enabled=bool(self.chk_cover_crop.isChecked() and not is_novel and self._cover_crop_rect), cover_crop_rect=self._cover_crop_rect,
             classification_overrides=dict(self._classification_overrides), illust_trim_overrides=dict(self._illust_trim_overrides),
-            illust_side_crops=dict(self._illust_side_crops), illust_no_merge=dict(self._illust_no_merge), no_auto_separate=dict(self._no_auto_separate),
+            illust_side_crops=dict(self._illust_side_crops), illust_no_merge=dict(self._illust_no_merge), no_auto_separate=dict(self._no_auto_separate), force_spread_merge=dict(getattr(self, "_force_spread_merge", {})),
         )
 
         self.progress_bar.setVisible(True)

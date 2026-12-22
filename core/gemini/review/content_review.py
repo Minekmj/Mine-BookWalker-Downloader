@@ -53,9 +53,20 @@ class ContentReviewMixin:
             "toc": "目次項目と本文見出しの一致確認",
             "duplicates": "同一page_no内部のみの明らかな重複出力削除",
             "illustrations": "挿絵順序・周辺文脈の確認",
+            "ruby": "ルビ（ふりがな）の付与・修正（ruby / del_ruby コマンド使用）",
+            "strong": "太字（強調）の付与・修正（strong / del_strong コマンド使用）",
         }
         checks_text = " / ".join(check_names.get(item, item) for item in checks)
-        prompt = self._extra_prompt("prompt_extra_content_review") + CONTENT_REVIEW_PROMPT_TEMPLATE.format(checks_text=checks_text) + "DATA: "
+        extra_tag_rules = []
+        if "ruby" in checks:
+            extra_tag_rules.append("※ 【ルビコマンド有効】漢字に小さく振られた読み・当て字・カタカナルビがあれば ruby コマンド({\"func\": \"ruby\", \"A\": \"親文字\", \"B\": \"ルビ\", \"C\": 1})で付与し、誤ったルビは del_ruby コマンド({\"func\": \"del_ruby\", \"A\": \"親文字\", \"C\": 1})で削除してください。")
+        else:
+            extra_tag_rules.append("※ 【ルビコマンド無効】ruby / del_ruby コマンドは出力しないでください。")
+        if "strong" in checks:
+            extra_tag_rules.append("※ 【太字コマンド有効】周囲の本文より線幅・濃度が明らかに太い強調フレーズ全体があれば strong コマンド({\"func\": \"strong\", \"A\": \"対象文字列\", \"C\": 1})で付与し、誤った太字（画数が多いだけの通常漢字等）は del_strong コマンド({\"func\": \"del_strong\", \"A\": \"対象文字列\", \"C\": 1})で削除してください。")
+        else:
+            extra_tag_rules.append("※ 【太字コマンド無効】strong / del_strong コマンドは出力しないでください。")
+        prompt = self._extra_prompt("prompt_extra_content_review") + CONTENT_REVIEW_PROMPT_TEMPLATE.format(checks_text=checks_text) + "\n" + "\n".join(extra_tag_rules) + "\nDATA: "
         batches: List[List[Dict]] = []
         cur_batch: List[Dict] = []
         cur_chars = 0

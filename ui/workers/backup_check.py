@@ -137,7 +137,7 @@ class BackupCheckWorker(QThread):
                         detected_header_cut_y=part.detected_header_cut_y,
                         is_mini_illust=part.is_mini_illust,
                     )
-                    split_parts = split_illustration_side_crop(source_part, side_crop=(float(side_crop[0]), float(side_crop[1])), origin_key=override_key)
+                    split_parts = split_illustration_side_crop(source_part, side_crop=(float(side_crop[0]), float(side_crop[1])), origin_key=override_key, read_direction=params.get("read_direction", "RTL"))
                     for split_part in split_parts:
                         split_fp = image_fingerprint(split_part.image)
                         split_blank = is_blank_image(split_part.image)

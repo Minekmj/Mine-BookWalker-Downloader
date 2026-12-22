@@ -9,6 +9,7 @@ from PySide6.QtCore import QTimer
 from shiboken6 import isValid
 
 from core.config.paths import SESSION_TMP
+from core.vision.cache_store import clear_other_cache_prefixes
 from core.vision.novel_detector import SplitPart
 from ui.workers.analysis_worker import PageAnalysisWorker
 from PIL import Image
@@ -34,11 +35,14 @@ class PreviewCacheMixin:
         return cache_dir
 
     def _cleanup_preview_cache(self, keep_dir: Optional[Path] = None):
+        clear_other_cache_prefixes(keep_dir)
         root = self._preview_cache_root()
         if not root.is_dir():
             return
         for child in root.iterdir():
             if keep_dir is not None and child == keep_dir:
+                continue
+            if child.name.startswith("vision_cache.db"):
                 continue
             if child.is_dir():
                 shutil.rmtree(child, ignore_errors=True)
@@ -81,7 +85,7 @@ class PreviewCacheMixin:
         cls_ov = tuple(sorted((k, v) for k, v in self._classification_overrides.items() if k.startswith(prefix)))
         sc_ov = tuple(sorted((k, tuple(v)) for k, v in self._illust_side_crops.items() if k.startswith(prefix)))
         grp = tuple(group_sub_indices) if group_sub_indices else (sub_idx,)
-        return (params_key, render_sig, file_idx, sub_idx, grp, bool(self._illust_no_merge.get(fname, False)), bool(self._no_auto_separate.get(fname, False)), trim_ov, cls_ov, sc_ov, bool(self._side_crop_editing))
+        return (params_key, render_sig, file_idx, sub_idx, grp, bool(self._illust_no_merge.get(fname, False)), bool(self._no_auto_separate.get(fname, False)), bool(getattr(self, "_force_spread_merge", {}).get(fname, False)), trim_ov, cls_ov, sc_ov, bool(self._side_crop_editing))
 
     def _store_preview_qimg(self, key: tuple, payload: dict):
         if not hasattr(self, "_preview_qimg_cache"):
@@ -149,6 +153,7 @@ class PreviewCacheMixin:
             self._effective_split_large_images(),
             bool(self._illust_no_merge.get(fname, False)),
             bool(self._no_auto_separate.get(fname, False)),
+            bool(getattr(self, "_force_spread_merge", {}).get(fname, False)),
             cls_ov,
             sc_ov,
         ))
@@ -175,6 +180,8 @@ class PreviewCacheMixin:
             illust_side_crops=self._illust_side_crops,
             side_crop_editing=False,
             cur_file_idx=-1,
+            no_auto_separate=self._no_auto_separate,
+            force_spread_merge=getattr(self, "_force_spread_merge", {}),
         )
         units: List[Dict] = []
         origin_to_unit: Dict[str, int] = {}
@@ -357,6 +364,7 @@ class PreviewCacheMixin:
             "illust_side_crops": dict(self._illust_side_crops),
             "illust_no_merge": dict(self._illust_no_merge),
             "no_auto_separate": dict(self._no_auto_separate),
+            "force_spread_merge": dict(getattr(self, "_force_spread_merge", {})),
             "side_crop_editing": bool(self._side_crop_editing),
         }
 
@@ -405,6 +413,7 @@ class PreviewCacheMixin:
             "illust_no_merge": dict(self._illust_no_merge),
             "illust_side_crops": dict(self._illust_side_crops),
             "no_auto_separate": dict(self._no_auto_separate),
+            "force_spread_merge": dict(getattr(self, "_force_spread_merge", {})),
         }
         label_text = "다음 삽화 찾는 중…" if target_is_illustration else "본문 텍스트 페이지 찾는 중…"
         self._set_status_label(self.lbl_preview_type, "statusMute", label_text)

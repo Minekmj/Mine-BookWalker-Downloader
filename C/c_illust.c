@@ -192,7 +192,7 @@ static PyObject *py_detect_illustration_bounds(PyObject *self, PyObject *args) {
     }
 
     int max_dim = imax(width, height);
-    int step = max_dim > 750 ? (max_dim + 749) / 750 : 1;
+    int step = max_dim > 800 ? (max_dim + 799) / 800 : 1;
     if (step < 1) step = 1;
 
     int w = imax(40, (width + step - 1) / step);
@@ -205,8 +205,8 @@ static PyObject *py_detect_illustration_bounds(PyObject *self, PyObject *args) {
     size_t total = (size_t)w * h;
     unsigned char *mask = (unsigned char *)calloc(total, 1);
     unsigned char *tmp = (unsigned char *)malloc(total);
-    int stack_xoff[768];
-    int *x_off = w <= 768 ? stack_xoff : (int *)malloc((size_t)w * sizeof(int));
+    int stack_xoff[1024];
+    int *x_off = w <= 1024 ? stack_xoff : (int *)malloc((size_t)w * sizeof(int));
     int stack_cs[1024];
     int *col_sum = w <= 1024 ? stack_cs : (int *)malloc((size_t)w * sizeof(int));
 

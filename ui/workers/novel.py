@@ -151,7 +151,8 @@ class NovelMixin():
                     raw_image=raw_img,
                     fingerprint=fp,
                     save_dir=run_tmp,
-                    side_crop=side_crops.get(override_key),
+                    side_crop=None if getattr(part, "side_crop_applied", False) else side_crops.get(override_key),
+                    side_crop_applied=bool(getattr(part, "side_crop_applied", False)),
                 )
                 self.log.emit(f"[{page_no}/{total}] 로컬 삽화 판정: {part.analysis_reason}")
                 ill_ent = entries_map.get(page_no, {})
@@ -164,7 +165,7 @@ class NovelMixin():
         api_keys = parse_api_keys(self.opts.gemini_api_keys)
         if not api_keys:
             raise RuntimeError("Gemini API 키가 입력되지 않았습니다.")
-        transcriber = GeminiTranscriber(api_keys=api_keys, model_name=self.opts.gemini_model, rpm_per_key=self.opts.gemini_rpm, temperature=self.opts.gemini_temperature, temp_step=self.opts.gemini_temp_step, max_retries=self.opts.gemini_max_retries, language=self.opts.ocr_language, orientation=self.opts.ocr_orientation, extra_prompts=self.opts.extra_prompts)
+        transcriber = GeminiTranscriber(api_keys=api_keys, model_name=self.opts.gemini_model, rpm_per_key=self.opts.gemini_rpm, temperature=self.opts.gemini_temperature, temp_step=self.opts.gemini_temp_step, max_retries=self.opts.gemini_max_retries, language=self.opts.ocr_language, orientation=self.opts.ocr_orientation, extra_prompts=self.opts.extra_prompts, image_quality=str(getattr(self.opts, "ocr_image_quality", "lossless")), enable_ruby=bool(getattr(self.opts, "ocr_enable_ruby", True)), enable_strong=bool(getattr(self.opts, "ocr_enable_strong", True)), thinking_level=str(getattr(self.opts, "gemini_thinking_level", "HIGH")))
         eff_batch_size = max(1, int(self.opts.gemini_batch_size))
         eff_concurrent = max(1, int(self.opts.gemini_max_concurrent))
         engine_label = "Gemini"
@@ -295,8 +296,20 @@ class NovelMixin():
 
             def save_batch(batch_results):
                 nonlocal ocr_done
+                verified_results = {}
+                for page_no, result in batch_results.items():
+                    if any("<" in (s.text or "") for p in result.paragraphs for s in p.spans):
+                        _, _, _, _, img_or_fn, _ = text_meta[page_no]
+                        result = transcriber.verify_and_repair_page_markup(
+                            page_no,
+                            result,
+                            img_or_fn,
+                            cancelled_fn=lambda: self._cancelled,
+                            log_cb=self._log_and_track,
+                        )
+                    verified_results[page_no] = result
                 with lock:
-                    for page_no, result in batch_results.items():
+                    for page_no, result in verified_results.items():
                         source_name, part_index, part, source_key, _, fp = text_meta[page_no]
                         if result.ink_ratio >= 0:
                             ocr_ink_ratios[page_no] = result.ink_ratio

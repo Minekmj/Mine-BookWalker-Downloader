@@ -14,8 +14,8 @@ from core.vision.image_utils import (
     is_blank_image,
     list_images_in_folder,
     load_image_rgb,
-    save_tmp_image,
 )
+from core.vision.cache_store import cache_ref_exists, get_cached_image, is_sqlite_ref, put_cached_part
 from core.vision.cover_extractor import optimize_folder_preset
 from core.vision.mode_detector import detect_folder_mode
 from core.vision.novel_detector import SplitPart
@@ -40,8 +40,11 @@ def pil_to_qimage(img: Optional[Image.Image]) -> Optional[QImage]:
 def part_image(part: SplitPart) -> Optional[Image.Image]:
     if part.image is not None:
         return part.image
-    if part.image_path is not None and Path(part.image_path).is_file():
-        return load_image_rgb(Path(part.image_path))
+    if part.image_path is not None:
+        if is_sqlite_ref(part.image_path):
+            return get_cached_image(part.image_path)
+        if Path(part.image_path).is_file():
+            return load_image_rgb(Path(part.image_path))
     return None
 
 
@@ -88,8 +91,7 @@ def compute_and_cache_base_parts(
     for part_idx, part in enumerate(parts):
         fp = part.fingerprint or image_fingerprint(part.image)
         blank = part.is_blank if part.is_blank is not None else is_blank_image(part.image)
-        out_path = cache_dir / f"{file_idx:05d}_{part_idx:02d}.png"
-        save_tmp_image(part.image, out_path)
+        out_path = put_cached_part(cache_dir, f"{file_idx:05d}_{part_idx:02d}", part.image)
         cached_parts.append(
             SplitPart(
                 None,
@@ -115,6 +117,7 @@ def _apply_side_crops(
     illust_side_crops: Dict,
     side_crop_editing: bool,
     cur_file_idx: int,
+    read_direction: str = "RTL",
 ) -> List[SplitPart]:
     if not is_novel:
         return parts
@@ -143,6 +146,7 @@ def _apply_side_crops(
                     src_part,
                     side_crop=(float(sc[0]), float(sc[1])),
                     origin_key=key,
+                    read_direction=read_direction,
                 )
                 for sp in split_parts:
                     sp.fingerprint = image_fingerprint(sp.image)
@@ -164,6 +168,9 @@ def resolve_parts_for_file(
     illust_side_crops: Dict,
     side_crop_editing: bool = False,
     cur_file_idx: int = -1,
+    no_auto_separate: Optional[Dict] = None,
+    force_spread_merge: Optional[Dict] = None,
+    read_direction: str = "RTL",
 ) -> List[SplitPart]:
     fname = file_path.name
     overrides: List[SplitPart] = []
@@ -185,17 +192,21 @@ def resolve_parts_for_file(
             )
         overrides.append(part)
 
-    if is_novel and not split_large_images and not illust_no_merge.get(fname, False) and len(overrides) > 1:
+    if is_novel and not split_large_images and len(overrides) > 1:
         non_blank = [p for p in overrides if not part_is_blank(p)]
-        if len(non_blank) >= 2 and all(p.is_illustration for p in non_blank):
+        all_illust_merge = not illust_no_merge.get(fname, False) and len(non_blank) >= 2 and all(p.is_illustration for p in non_blank)
+        manual_body_merge = len(non_blank) >= 2 and bool((force_spread_merge or {}).get(fname, False))
+        if all_illust_merge or manual_body_merge:
             raw_img = load_image_rgb(file_path)
             fp = image_fingerprint(raw_img)
             blank = is_blank_image(raw_img)
+            merged_note = "양면 삽화 병합" if all_illust_merge else "양면 본문 병합"
+            merged_reason = "분리된 양면 삽화 자동 병합" if all_illust_merge else "사용자 양면 본문 병합"
             merged = SplitPart(
                 raw_img,
-                "양면 삽화 병합",
-                True,
-                "분리된 양면 삽화 자동 병합",
+                merged_note,
+                all_illust_merge,
+                merged_reason,
                 header_cut_applied=False,
                 fingerprint=fp,
                 is_blank=blank,
@@ -213,6 +224,7 @@ def resolve_parts_for_file(
                 illust_side_crops,
                 side_crop_editing,
                 cur_file_idx,
+                read_direction=read_direction,
             )
             return _apply_post_side_crop_overrides(expanded, fname, classification_overrides)
 
@@ -224,6 +236,7 @@ def resolve_parts_for_file(
         illust_side_crops,
         side_crop_editing,
         cur_file_idx,
+        read_direction=read_direction,
     )
     return _apply_post_side_crop_overrides(expanded, fname, classification_overrides)
 
@@ -349,6 +362,8 @@ class PreviewRenderWorker(QThread):
             illust_side_crops=s["illust_side_crops"],
             side_crop_editing=s["side_crop_editing"],
             cur_file_idx=file_idx,
+            no_auto_separate=s["no_auto_separate"],
+            force_spread_merge=s.get("force_spread_merge"),
         )
         if self._cancelled:
             return
@@ -529,6 +544,8 @@ class PreviewPreloadWorker(QThread):
                     illust_side_crops=s["illust_side_crops"],
                     side_crop_editing=False,
                     cur_file_idx=file_idx,
+                    no_auto_separate=s["no_auto_separate"],
+                    force_spread_merge=s.get("force_spread_merge"),
                 )
                 if self._cancelled:
                     return
@@ -685,6 +702,8 @@ class PreviewSearchWorker(QThread):
                 illust_side_crops=s["illust_side_crops"],
                 side_crop_editing=False,
                 cur_file_idx=-1,
+                no_auto_separate=s["no_auto_separate"],
+                force_spread_merge=s.get("force_spread_merge"),
             )
             start_sub = (self._start_part + 1) if file_offset == 0 else 0
             for part_index in range(start_sub, len(parts)):
@@ -962,7 +981,7 @@ class IllustrationGalleryWorker(QThread):
             base_parts = cached_map.get(file_index)
             if base_parts is not None:
                 for bp in base_parts:
-                    if bp.image is None and (bp.image_path is None or not Path(bp.image_path).is_file()):
+                    if bp.image is None and (bp.image_path is None or not cache_ref_exists(bp.image_path)):
                         base_parts = None
                         break
             newly_analyzed = None
@@ -981,8 +1000,7 @@ class IllustrationGalleryWorker(QThread):
                 for part_idx, part in enumerate(raw_parts):
                     fp = part.fingerprint or image_fingerprint(part.image)
                     blank = part.is_blank if part.is_blank is not None else is_blank_image(part.image)
-                    out_path = cache_dir / f"{file_index:05d}_{part_idx:02d}.png"
-                    save_tmp_image(part.image, out_path)
+                    out_path = put_cached_part(cache_dir, f"{file_index:05d}_{part_idx:02d}", part.image)
                     cached_parts.append(
                         SplitPart(
                             None,
@@ -1026,6 +1044,8 @@ class IllustrationGalleryWorker(QThread):
                 illust_side_crops=s["illust_side_crops"],
                 side_crop_editing=False,
                 cur_file_idx=-1,
+                no_auto_separate=s["no_auto_separate"],
+                force_spread_merge=s.get("force_spread_merge"),
             )
             items = build_gallery_items_for_parts(
                 file_path=file_path,

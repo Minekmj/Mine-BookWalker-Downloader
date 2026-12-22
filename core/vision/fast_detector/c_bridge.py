@@ -1,3 +1,4 @@
+import numpy as np
 from PIL import Image
 
 try:
@@ -23,3 +24,16 @@ except Exception:
 
 def ensure_rgb(img: Image.Image) -> Image.Image:
     return img if img.mode == "RGB" else img.convert("RGB")
+
+
+def rgb_buffer(rgb: Image.Image) -> memoryview:
+    cached = getattr(rgb, "_cached_rgb_view", None)
+    if cached is not None:
+        return cached
+    arr = np.ascontiguousarray(rgb, dtype=np.uint8)
+    view = memoryview(arr)
+    try:
+        setattr(rgb, "_cached_rgb_view", view)
+    except Exception:
+        pass
+    return view

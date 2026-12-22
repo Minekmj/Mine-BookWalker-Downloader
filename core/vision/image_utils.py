@@ -31,9 +31,24 @@ def list_images_in_folder(folder: Path) -> List[Path]:
     return files
 
 
-def load_image_rgb(path: Path) -> Image.Image:
+def load_image_rgb(path) -> Image.Image:
+    from core.vision.cache_store import get_cached_image, is_sqlite_ref
+    if is_sqlite_ref(path):
+        cached = get_cached_image(path)
+        if cached is not None:
+            return cached
+        raise FileNotFoundError(str(path))
     with Image.open(path) as im:
-        im = ImageOps.exif_transpose(im)
+        try:
+            exif = im.getexif()
+            orient = exif.get(274, 1) if exif else 1
+        except Exception:
+            orient = 1
+        if orient != 1:
+            im = ImageOps.exif_transpose(im)
+        if im.mode == "RGB":
+            im.load()
+            return im.copy()
         return im.convert("RGB")
 
 
@@ -52,11 +67,14 @@ def save_tmp_image(img: Image.Image, path: Path) -> Path:
 
 
 def load_entry_image(entry: Dict) -> Optional[Image.Image]:
+    from core.vision.cache_store import get_cached_image, is_sqlite_ref
     img = entry.get("image")
     if img is not None:
         return img
     p = entry.get("image_path")
     if p:
+        if is_sqlite_ref(p):
+            return get_cached_image(p)
         path = Path(p)
         if path.is_file():
             return load_image_rgb(path)
@@ -64,6 +82,7 @@ def load_entry_image(entry: Dict) -> Optional[Image.Image]:
 
 
 def get_image_size(entry: Dict) -> Tuple[int, int]:
+    from core.vision.cache_store import get_cached_size, is_sqlite_ref
     img = entry.get("image")
     if img is not None:
         return img.size
@@ -72,6 +91,11 @@ def get_image_size(entry: Dict) -> Tuple[int, int]:
         return (int(sz[0]), int(sz[1]))
     p = entry.get("image_path")
     if p:
+        if is_sqlite_ref(p):
+            csz = get_cached_size(p)
+            if csz is not None:
+                return csz
+            return (0, 0)
         path = Path(p)
         if path.is_file():
             with Image.open(path) as im:
@@ -247,9 +271,10 @@ def image_fingerprint(img: Image.Image) -> str:
     if cached is not None:
         return cached
     rgb = img if img.mode == "RGB" else img.convert("RGB")
+    small = rgb.resize((64, 64), Image.Resampling.NEAREST)
     digest = hashlib.blake2b(digest_size=16)
     digest.update(f"{rgb.width}x{rgb.height}:".encode("ascii"))
-    digest.update(rgb.tobytes())
+    digest.update(small.tobytes())
     value = digest.hexdigest()
     try:
         setattr(img, "_cached_fingerprint", value)

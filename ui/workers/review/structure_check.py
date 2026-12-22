@@ -26,6 +26,8 @@ class StructureCheckWorkerMixin:
                 (self.opts.gemini_review_toc, "toc"),
                 (self.opts.gemini_review_duplicates, "duplicates"),
                 (self.opts.gemini_review_illustrations, "illustrations"),
+                (bool(getattr(self.opts, "ocr_enable_ruby", True)), "ruby"),
+                (bool(getattr(self.opts, "ocr_enable_strong", True)), "strong"),
             ) if enabled
         ]
         if not self.opts.gemini_final_review:

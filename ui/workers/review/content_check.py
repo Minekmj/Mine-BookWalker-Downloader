@@ -92,7 +92,7 @@ def apply_review_commands(old_text: str, commands: list, prev_page_text: str = "
     last_down_insert_offset = {}
     prev_c = "".join((prev_page_text or "").split())
     next_c = "".join((next_page_text or "").split())
-    _ORDER_PRIORITY = {"replace": 0, "plus": 1, "minus": 2}
+    _ORDER_PRIORITY = {"replace": 0, "plus": 1, "minus": 2, "del_ruby": 3, "del_strong": 4, "ruby": 5, "strong": 6}
     ordered_cmds = [
         c for _, c in sorted(
             enumerate(commands or []),
@@ -108,7 +108,7 @@ def apply_review_commands(old_text: str, commands: list, prev_page_text: str = "
             errors.append(f"#{idx}: 명령 객체가 dict가 아님")
             continue
         func = str(cmd.get("func") or cmd.get("op") or "").strip().lower()
-        if func not in ("replace", "plus", "minus"):
+        if func not in ("replace", "plus", "minus", "strong", "ruby", "del_strong", "del_ruby"):
             errors.append(f"#{idx}: 지원하지 않는 func('{func}') (줄 병합은 로컬에서 자동 처리되므로 사용하지 마세요)")
             continue
         if allowed_funcs is not None and func not in allowed_funcs:
@@ -253,6 +253,61 @@ def apply_review_commands(old_text: str, commands: list, prev_page_text: str = "
             line_items.pop(ia)
             cur = "\n".join(it["text"] for it in line_items)
             applied_desc.append(("minus", a_id, del_text))
+        elif func == "strong":
+            if not a_str or "\n" in a_str or "\r" in a_str:
+                errors.append(f"#{idx} strong: A(대상 문자열)가 비어 있거나 줄바꿈을 포함함")
+                continue
+            pos = _find_nth(cur, a_str, c_idx)
+            if pos < 0:
+                errors.append(f"#{idx} strong: 원문에서 {c_idx}번째 '{a_str[:24]}'를 찾지 못함")
+                continue
+            if pos >= 3 and cur[pos - 3:pos].lower() == "<b>" and cur[pos + len(a_str):pos + len(a_str) + 4].lower() == "</b>":
+                continue
+            cur = cur[:pos] + f"<b>{a_str}</b>" + cur[pos + len(a_str):]
+            line_items = _sync_line_items(line_items, cur)
+            applied_desc.append(("strong", a_str))
+        elif func == "del_strong":
+            if not a_str or "\n" in a_str or "\r" in a_str:
+                errors.append(f"#{idx} del_strong: A(대상 문자열)가 비어 있거나 줄바꿈을 포함함")
+                continue
+            pat = re.compile(rf"<b>({re.escape(a_str)})</b>", re.IGNORECASE)
+            matches = list(pat.finditer(cur))
+            if len(matches) < c_idx:
+                errors.append(f"#{idx} del_strong: 원문에서 {c_idx}번째 '<b>{a_str[:24]}</b>'를 찾지 못함")
+                continue
+            m = matches[c_idx - 1]
+            cur = cur[:m.start()] + m.group(1) + cur[m.end():]
+            line_items = _sync_line_items(line_items, cur)
+            applied_desc.append(("del_strong", a_str))
+        elif func == "ruby":
+            if not a_str or not b_str or "\n" in a_str or "\r" in a_str or "\n" in b_str or "\r" in b_str:
+                errors.append(f"#{idx} ruby: A(원본 글자)와 B(루비 글자)가 필요하며 줄바꿈을 포함할 수 없음")
+                continue
+            if "<" in a_str or ">" in a_str or "<" in b_str or ">" in b_str:
+                errors.append(f"#{idx} ruby: A 또는 B에 태그 문자(<, >)를 포함할 수 없음")
+                continue
+            pos = _find_nth(cur, a_str, c_idx)
+            if pos < 0:
+                errors.append(f"#{idx} ruby: 원문에서 {c_idx}번째 '{a_str[:24]}'를 찾지 못함")
+                continue
+            if pos >= 3 and cur[pos - 3:pos].lower() == "<r>" and cur[pos + len(a_str):pos + len(a_str) + 3].lower() == "<p>":
+                continue
+            cur = cur[:pos] + f"<r>{a_str}<p>{b_str}</p></r>" + cur[pos + len(a_str):]
+            line_items = _sync_line_items(line_items, cur)
+            applied_desc.append(("ruby", a_str, b_str))
+        elif func == "del_ruby":
+            if not a_str or "\n" in a_str or "\r" in a_str:
+                errors.append(f"#{idx} del_ruby: A(원본 글자)가 비어 있거나 줄바꿈을 포함함")
+                continue
+            pat = re.compile(rf"<r>({re.escape(a_str)})<p>[^<>]*</p></r>", re.IGNORECASE)
+            matches = list(pat.finditer(cur))
+            if len(matches) < c_idx:
+                errors.append(f"#{idx} del_ruby: 원문에서 {c_idx}번째 '<r>{a_str[:24]}<p>...</p></r>'를 찾지 못함")
+                continue
+            m = matches[c_idx - 1]
+            cur = cur[:m.start()] + m.group(1) + cur[m.end():]
+            line_items = _sync_line_items(line_items, cur)
+            applied_desc.append(("del_ruby", a_str))
         elif func == "sum":
             a_id = _norm_line_id(a_str)
             b_id = _norm_line_id(b_str)
@@ -309,6 +364,20 @@ def format_commands_ko(actions: list) -> str:
             _, a_id, a_s = act
             a_p = a_s[:24] + ("…" if len(a_s) > 24 else "")
             clauses.append(f"{_format_line_label(a_id)}('{a_p}')을 삭제" + ("했습니다." if is_last else "하고"))
+        elif kind == "strong":
+            _, a_s = act
+            a_p = a_s[:28] + ("…" if len(a_s) > 28 else "")
+            clauses.append(f"'{a_p}'에 굵은 글자(strong)를 적용" + ("했습니다." if is_last else "하고"))
+        elif kind == "del_strong":
+            _, a_s = act
+            a_p = a_s[:28] + ("…" if len(a_s) > 28 else "")
+            clauses.append(f"'{a_p}'의 굵은 글자(strong)를 해제" + ("했습니다." if is_last else "하고"))
+        elif kind == "ruby":
+            _, a_s, b_s = act
+            clauses.append(f"'{a_s}'에 루비('{b_s}')를 적용" + ("했습니다." if is_last else "하고"))
+        elif kind == "del_ruby":
+            _, a_s = act
+            clauses.append(f"'{a_s}'의 루비를 삭제" + ("했습니다." if is_last else "하고"))
         elif kind == "sum":
             _, a_id, b_id = act
             clauses.append(f"{_format_line_label(a_id)}과 {_format_line_label(b_id)}을 하나로 병합" + ("했습니다." if is_last else "하고"))

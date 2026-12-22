@@ -5,16 +5,33 @@ from core.ocr.local_fix import merge_consecutive_special_paragraphs
 from core.ocr.models import OCRParagraph, TextSpan
 from core.ocr.rules import is_heading_like_text, is_scene_break_text
 
+_CUSTOM_RUBY_RE = re.compile(r"<r>([^<>]+)<p>([^<>]+)</p></r>", re.IGNORECASE)
+_CUSTOM_P_BLOCK_RE = re.compile(r"<p\b[^>]*>[^<>]*</p>", re.IGNORECASE)
+_STRAY_CUSTOM_RUBY_RE = re.compile(r"</?(?:r|p)\b[^>]*>", re.IGNORECASE)
+
+
+def _strip_ruby_base(text: str) -> str:
+    if not text or "<" not in text:
+        return text
+    return _CUSTOM_RUBY_RE.sub(r"\1", text)
+
 
 _HARD_ENDINGS = (
     "。", "！", "？", "!", "?", ".",
-    "」", "』", "】", "）", ")", "》", "〉", "〕", "”", '"', "’", "'",
-    "…", "……", "：", ":", "─", "━", "―", "—",
+    "」", "』", "】", "）", ")", "〕", "”", '"', "’", "'",
     "♡", "♥", "♪", "♫",
 )
 _SENTENCE_ENDINGS = ("。", "！", "？", "!", "?", ".")
 _SIGN_OFF_END_RE = re.compile(r"(?:一同|各位|敬具|以上)$")
-_CLOSING_QUOTE_ENDINGS = ("」", "』", "】", "）", ")", "》", "〉", "〕", "”", '"')
+_CLOSING_QUOTE_ENDINGS = ("」", "』", "】", "）", ")", "〕", "”", '"')
+_CONTINUATION_END_CHARS = (
+    "-", "－", "―", "─", "━", "—", "–", "−",
+    "~", "〜", "～",
+    "…", "⋯", "‥",
+    ",", "，", "、", ";", "；", ":", "：",
+    "<", ">", "＜", "＞", "〈", "〉", "《", "》",
+)
+_CONTINUATION_START_DASHES = ("-", "－", "―", "─", "━", "—", "–", "−", "…", "⋯", "‥")
 _POST_QUOTE_CONTINUATIONS = (
     "、", "。", "！", "？", "!", "?", ".",
     "って", "という", "といった", "と、", "と。",
@@ -22,7 +39,7 @@ _POST_QUOTE_CONTINUATIONS = (
     "など", "なんか", "なんて", "だけ", "ばかり", "ほど", "くらい", "ぐらい", "まで", "より", "です", "だった",
 )
 _SINGLE_PARTICLES_AFTER_INLINE_QUOTE = ("と", "は", "が", "を", "に", "で", "の", "も", "へ", "や", "か")
-_INLINE_QUOTE_OPENERS = ("「", "『", "（", "(", "【", "《", "〈", "〔")
+_INLINE_QUOTE_OPENERS = ("「", "『", "（", "(", "【", "《", "〈", "〔", "“", "＜", "<")
 _QUOTE_PAIRS = {
     "「": "」",
     "『": "』",
@@ -32,6 +49,9 @@ _QUOTE_PAIRS = {
     "《": "》",
     "〈": "〉",
     "〔": "〕",
+    "“": "”",
+    "＜": "＞",
+    "<": ">",
 }
 _SYMBOL_LINE_PREFIXES = (
     "◆", "◇", "＊", "*", "※", "・", "●", "○", "■", "□", "★", "☆", "▲", "▼",
@@ -57,10 +77,23 @@ _TINY_PUNCT_TAIL_RE = re.compile(r"^.{1,3}[.。!！?？]$")
 _LEADING_PUNCT_CONTINUATION = (".", "。", "、", "，", ",", "!", "?", "！", "？", "」", "』", "）", ")", "】", "》", "〉", "〕")
 
 
+def _ends_with_continuation_punct(text: str) -> bool:
+    t = (text or "").rstrip()
+    if not t:
+        return False
+    return t.endswith(_CONTINUATION_END_CHARS)
+
+
 def _has_unclosed_quote_or_paren(text: str) -> bool:
-    for op, cl in (("「", "」"), ("『", "』"), ("（", "）"), ("(", ")"), ("【", "】"), ("《", "》"), ("〈", "〉")):
+    for op, cl in (
+        ("「", "」"), ("『", "』"), ("（", "）"), ("(", ")"),
+        ("【", "】"), ("《", "》"), ("〈", "〉"), ("〔", "〕"),
+        ("“", "”"), ("＜", "＞"), ("<", ">"),
+    ):
         if text.count(op) > text.count(cl):
             return True
+    if text.count('"') % 2 == 1:
+        return True
     return False
 
 
@@ -121,13 +154,14 @@ def _can_join(previous: OCRParagraph, following: OCRParagraph) -> bool:
     if following.block_type in {"toc_title", "chapter_heading", "section_heading", "divider", "scene_break", "toc_entry"}:
         return False
 
-    raw_right = following.plain_text
-    left = previous.plain_text.rstrip()
+    raw_right = _strip_ruby_base(following.plain_text)
+    left = _strip_ruby_base(previous.plain_text).rstrip()
     right = raw_right.lstrip()
     if not left or not right:
         return False
 
-    if right.startswith(_SYMBOL_LINE_PREFIXES) or _BULLET_START_RE.match(right):
+    is_dash_cont = right.startswith(_CONTINUATION_START_DASHES) and (_has_unclosed_quote_or_paren(left) or _ends_with_continuation_punct(left) or not left.endswith(_SENTENCE_ENDINGS))
+    if not is_dash_cont and (right.startswith(_SYMBOL_LINE_PREFIXES) or _BULLET_START_RE.match(right)):
         return False
 
     left_compact = "".join(left.split())
@@ -144,15 +178,18 @@ def _can_join(previous: OCRParagraph, following: OCRParagraph) -> bool:
     if _SIGN_OFF_END_RE.search(left):
         return False
 
+    if _ends_with_continuation_punct(left):
+        if not right.startswith(("「", "『", "“")) or _has_unclosed_quote_or_paren(left):
+            return True
+
     if _has_unclosed_quote_or_paren(left):
-        # Prevent OCR missing closing quote (」) from swallowing following dialogues or paragraphs.
         if left.endswith(_SENTENCE_ENDINGS):
             is_short_quote_tail = (
                 len(right_compact) <= 20
-                and not right.startswith(("「", "『"))
-                and right.endswith(("」", "』"))
+                and not right.startswith(("「", "『", "“"))
+                and right.endswith(("」", "』", "”"))
             )
-            if right.startswith(("「", "『")) or (len(left_compact) >= 180 and not is_short_quote_tail):
+            if right.startswith(("「", "『", "“")) or (len(left_compact) >= 180 and not is_short_quote_tail):
                 return False
         if not has_indent or not left.endswith(_HARD_ENDINGS):
             return True
@@ -196,42 +233,7 @@ def _merge_pair(left: OCRParagraph, right: OCRParagraph) -> None:
 
 
 def _repair_unmatched_closing_quotes(ordered: List[Dict]) -> None:
-    open_kagi = 0
-    open_niju = 0
-    for entry in ordered:
-        if entry.get("type") != "text":
-            continue
-        for paragraph in entry.get("paragraphs", []):
-            if (
-                paragraph.is_scene_break
-                or paragraph.is_heading
-                or paragraph.is_toc_entry
-                or paragraph.is_bic_candidate
-                or paragraph.is_toc_candidate
-                or paragraph.block_type in {"toc_title", "chapter_heading", "section_heading", "divider", "scene_break", "toc_entry"}
-            ):
-                open_kagi = 0
-                open_niju = 0
-                continue
-            txt = paragraph.plain_text.strip()
-            if not txt:
-                continue
-            k_open = txt.count("「")
-            k_close = txt.count("」")
-            n_open = txt.count("『")
-            n_close = txt.count("』")
-            if open_kagi == 0 and k_open == 0 and k_close == 1 and txt.endswith("」") and paragraph.spans:
-                first_span = paragraph.spans[0]
-                leading = len(first_span.text) - len(first_span.text.lstrip())
-                first_span.text = first_span.text[:leading] + "「" + first_span.text[leading:]
-                k_open = 1
-            elif open_niju == 0 and n_open == 0 and n_close == 1 and txt.endswith("』") and paragraph.spans:
-                first_span = paragraph.spans[0]
-                leading = len(first_span.text) - len(first_span.text.lstrip())
-                first_span.text = first_span.text[:leading] + "『" + first_span.text[leading:]
-                n_open = 1
-            open_kagi = max(0, open_kagi + k_open - k_close)
-            open_niju = max(0, open_niju + n_open - n_close)
+    return
 
 
 def merge_page_continuations(entries: List[Dict]) -> List[Dict]:

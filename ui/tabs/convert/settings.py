@@ -205,7 +205,10 @@ class SettingsMixin():
         self.manga_box.setVisible(not is_novel)
         self.btn_cover_crop.setEnabled(not is_novel and self.chk_cover_crop.isChecked())
         self.btn_cover_auto.setEnabled(not is_novel)
-        self.btn_epub_only.setVisible(is_novel)
+        if hasattr(self, "_update_backup_status"):
+            self._update_backup_status()
+        else:
+            self.btn_epub_only.setVisible(False)
         self.btn_find_text.setVisible(is_novel)
         self.btn_next_illustration.setVisible(is_novel)
         self.btn_all_illustrations.setEnabled(is_novel)
@@ -306,6 +309,7 @@ class SettingsMixin():
             "illust_side_crops": dict(self._illust_side_crops),
             "illust_no_merge": dict(self._illust_no_merge),
             "no_auto_separate": dict(self._no_auto_separate),
+            "force_spread_merge": dict(getattr(self, "_force_spread_merge", {})),
         }
 
     def apply_settings(self, s: Dict):
@@ -343,4 +347,5 @@ class SettingsMixin():
         self._illust_side_crops = dict(s.get("illust_side_crops", {}) or {})
         self._illust_no_merge = dict(s.get("illust_no_merge", {}) or {})
         self._no_auto_separate = dict(s.get("no_auto_separate", {}) or {})
+        self._force_spread_merge = dict(s.get("force_spread_merge", {}) or {})
         self._refresh_preview()

@@ -2,7 +2,7 @@
 setlocal
 cd /d "%~dp0"
 
-set "APP_NAME=Mine BookWalker DownLoader"
+set "APP_NAME=Mine.BookWalker.DownLoader"
 set "PYTHON_EXE=python"
 
 if exist "dist" rmdir /s /q "dist"

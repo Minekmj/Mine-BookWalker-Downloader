@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from core.export.epub.chapters import EpubChapter
-from core.export.epub.text_utils import _image_bytes, _render_spans_html, _xml_safe
+from core.export.epub.text_utils import _clean_ruby, _image_bytes, _render_spans_html, _xml_safe
 from core.export.epub.toc import find_toc_target
 from core.ocr import is_scene_break_text
 from core.vision.image_utils import load_entry_image
@@ -102,8 +102,8 @@ def _render_items(chapter: EpubChapter, chapter_index: int, title_targets: Dict[
             body.append(f'<p class="toc-entry">{rendered}</p>')
         elif item_type == "paragraph":
             spans = item.get("spans", [])
-            plain = "".join(span.text for span in spans).lstrip()
-            dialogue = plain.startswith(("「", "『", "【", "（", '"', "'"))
+            plain = _clean_ruby("".join(span.text for span in spans)).lstrip()
+            dialogue = plain.startswith(("「", "『", "【", "（", "(", "“", "‘", '"', "'", "〈", "《", "〔", "＜", "<"))
             class_attr = ' class="dialogue"' if dialogue else ""
             body.append(f"<p{class_attr}>{_render_spans_html(spans)}</p>")
     return body, subsections, heading_added

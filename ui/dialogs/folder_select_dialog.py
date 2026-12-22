@@ -899,9 +899,9 @@ class FolderSelectDialog(QDialog):
 
     def _matches_filter(self, done_state: str) -> bool:
         if self._filter_mode == "done":
-            return done_state != "none"
+            return done_state not in ("none", "partial")
         if self._filter_mode == "todo":
-            return done_state == "none"
+            return done_state in ("none", "partial")
         return True
 
     def _rebuild_view_cards(self, animate: bool = False, restore_scroll: Optional[int] = None):
@@ -1001,7 +1001,7 @@ class FolderSelectDialog(QDialog):
             return
 
         for entry in self._series_entries:
-            if entry["cover_path"] == folder_str:
+            if entry["cover_path"] == folder_str or folder_str in entry.get("members", ()):
                 card = self._cards.get(entry["key"])
                 if card is not None and isValid(card):
                     if entry["is_series"]:
@@ -1010,7 +1010,8 @@ class FolderSelectDialog(QDialog):
                         st = self._folder_done_state(folder_str)
                         done_cnt = 1 if st != "none" else 0
                     card.set_done_state(st, done_cnt)
-                    card.set_cover(qimage, mode)
+                    if entry["cover_path"] == folder_str:
+                        card.set_cover(qimage, mode)
 
     def _on_scan_progress(self, req_id: int, done: int, total: int):
         if req_id != self._req_id:

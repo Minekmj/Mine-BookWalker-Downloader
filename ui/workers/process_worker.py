@@ -170,21 +170,24 @@ class ProcessWorker(EntryMixin, NovelMixin, ReviewMixin, QThread):
                     resolved_items.append((part_index, part, fp, blank, is_illustration, analysis_reason))
 
                 no_merge = self.opts.illust_no_merge or {}
-                if self.opts.mode == "novel" and not self.opts.split_large_images and not no_merge.get(path.name, False) and len(resolved_items) > 1:
+                if self.opts.mode == "novel" and not self.opts.split_large_images and len(resolved_items) > 1:
                     non_blank = [item for item in resolved_items if not item[3]]
-                    if len(non_blank) >= 2 and all(item[4] for item in non_blank):
+                    all_illust_merge = not no_merge.get(path.name, False) and len(non_blank) >= 2 and all(item[4] for item in non_blank)
+                    manual_body_merge = len(non_blank) >= 2 and bool((self.opts.force_spread_merge or {}).get(path.name, False))
+                    if all_illust_merge or manual_body_merge:
                         fp = image_fingerprint(source)
                         blank = is_blank_image(source)
                         key = f"{path.name}::0::{fp}"
-                        is_illustration = True
-                        analysis_reason = "분리된 양면 삽화 자동 병합"
+                        is_illustration = bool(all_illust_merge)
+                        merged_note = "양면 삽화 병합" if all_illust_merge else "양면 본문 병합"
+                        analysis_reason = "분리된 양면 삽화 자동 병합" if all_illust_merge else "사용자 양면 본문 병합"
                         ov_val2, ov_ok2 = lookup_page_override(overrides, path.name, 0, fp)
                         if ov_ok2:
                             is_illustration = bool(ov_val2)
                             analysis_reason = "사용자 지정 삽화" if is_illustration else "사용자 지정 본문"
                         merged_part = SplitPart(
                             source,
-                            "양면 삽화 병합",
+                            merged_note,
                             is_illustration,
                             analysis_reason,
                             header_cut_applied=False,
@@ -222,6 +225,7 @@ class ProcessWorker(EntryMixin, NovelMixin, ReviewMixin, QThread):
                             src_part,
                             side_crop=(float(sc[0]), float(sc[1])),
                             origin_key=key,
+                            read_direction=pipeline_params.get("read_direction", "RTL"),
                         )
                         for sp in split_parts:
                             sp_fp = image_fingerprint(sp.image)

@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from core.vision.fast_detector.c_bridge import c_layout, ensure_rgb
+from core.vision.fast_detector.c_bridge import c_layout, ensure_rgb, rgb_buffer
 
 
 def _detect_pale_illustration(
@@ -150,7 +150,7 @@ def fast_analyze_page(
     if c_layout is not None:
         try:
             is_ill, code, ink_r, col_r, mid_r, blob_r, _ = c_layout.analyze_page_fast(
-                rgb.tobytes(), w, h, sens_idx, 1 if small_illust else 0, int(orig_w), int(orig_h)
+                rgb_buffer(rgb), w, h, sens_idx, 1 if small_illust else 0, int(orig_w), int(orig_h)
             )
             reasons = {
                 0: "본문 텍스트",
@@ -187,22 +187,29 @@ def fast_analyze_page(
     ink_ratio = float(np.mean(fg))
     midtone_ratio = float(np.mean((gray >= 55) & (gray <= 200)))
     col_ink = np.sum(fg, axis=0)
+    col_col = np.sum(color_mask, axis=0)
     col_th = max(2, int(s_orig_h * 0.03))
     max_narrow_w = max(3, int(s_orig_w * 0.075))
     text_col_groups = 0
     in_grp = False
     grp_start = 0
+    grp_ink = 0
+    grp_col = 0
     for sx in range(sw):
         if col_ink[sx] >= col_th:
             if not in_grp:
                 in_grp = True
                 grp_start = sx
+                grp_ink = 0
+                grp_col = 0
+            grp_ink += int(col_ink[sx])
+            grp_col += int(col_col[sx])
         else:
             if in_grp:
-                if sx - grp_start <= max_narrow_w:
+                if sx - grp_start <= max_narrow_w and grp_col * 100 <= grp_ink * 35:
                     text_col_groups += 1
                 in_grp = False
-    if in_grp and (sw - grp_start <= max_narrow_w):
+    if in_grp and (sw - grp_start <= max_narrow_w) and grp_col * 100 <= grp_ink * 35:
         text_col_groups += 1
     c_labels, _, c_stats, _ = cv2.connectedComponentsWithStats(color_mask.astype(np.uint8), connectivity=8)
     max_c_area = float(np.max(c_stats[1:, cv2.CC_STAT_AREA])) if c_labels > 1 else 0.0
@@ -240,9 +247,9 @@ def fast_analyze_page(
         return True, f"단독 소형 삽화 감지 ({largest_blob_ratio*100:.2f}%)", color_ratio, ink_ratio, largest_blob_ratio, midtone_ratio
     if has_substantive_text and not dominant_art_box and color_ratio < 0.12:
         return False, "본문 텍스트", color_ratio, ink_ratio, largest_blob_ratio, midtone_ratio
-    if has_any_text and not dominant_art_box and not large_drawing_box and max_blob_orig_ratio < 0.10 and color_ratio < 0.10 and not (ink_ratio >= 0.30 and midtone_ratio >= 0.12):
+    if has_any_text and not dominant_art_box and not large_drawing_box and max_blob_orig_ratio < 0.10 and color_ratio < th["color"] and not (ink_ratio >= 0.30 and midtone_ratio >= 0.12):
         return False, "본문 텍스트", color_ratio, ink_ratio, largest_blob_ratio, midtone_ratio
-    if color_ratio >= th["color_full"] or (color_ratio >= th["color"] and (largest_color_blob >= th["color_blob"] or max_color_orig >= 0.005) and (not has_any_text or color_ratio >= 0.10)):
+    if color_ratio >= th["color_full"] or (color_ratio >= th["color"] and (not has_substantive_text or ((largest_color_blob >= th["color_blob"] or max_color_orig >= 0.005) and color_ratio >= 0.10))):
         if _is_monochrome_colored_text_page(rgb, orig_size=(orig_w, orig_h)):
             return False, "본문 텍스트 (컬러 글자)", color_ratio, ink_ratio, largest_blob_ratio, midtone_ratio
         return True, f"컬러 이미지 ({color_ratio*100:.1f}%)", color_ratio, ink_ratio, largest_blob_ratio, midtone_ratio
@@ -614,8 +621,8 @@ def _check_is_illust_region(rgb_arr: np.ndarray, total_w: int, total_h: int, ste
 
 def _peel_side_text(arr: np.ndarray, rx1: int, rx2: int, side: str, orig_h: int = 0, step_y: int = 1) -> int:
     sh, total_w = arr.shape[:2]
-    y1 = int(sh * 0.08)
-    y2 = int(sh * 0.86)
+    y1 = int(sh * 0.02)
+    y2 = int(sh * 0.94)
     if y2 - y1 < 20:
         y1, y2 = 0, sh
     band = arr[y1:y2, :, :]
@@ -713,6 +720,74 @@ def _peel_side_text(arr: np.ndarray, rx1: int, rx2: int, side: str, orig_h: int 
     return cur_x
 
 
+def _peel_edge_ruby(
+    arr: np.ndarray,
+    ix1: int,
+    ix2: int,
+    side: str,
+    orig_h: int = 0,
+) -> int:
+    sh, total_w = arr.shape[:2]
+    if ix2 - ix1 < max(40, int(total_w * 0.25)):
+        return ix1 if side == "left" else ix2
+    by1 = int(sh * 0.02)
+    by2 = int(sh * 0.98)
+    if by2 - by1 < 20:
+        by1, by2 = 0, sh
+    band = arr[by1:by2, :, :]
+    max_ruby_w = max(8, int(total_w * 0.028))
+    min_gap_w = max(2, int(total_w * 0.004))
+    max_scan = min(ix2 - ix1 - 20, max_ruby_w + max(10, int(total_w * 0.04)))
+    if max_scan <= min_gap_w:
+        return ix1 if side == "left" else ix2
+    if side == "left":
+        sub = band[:, ix1:ix1 + max_scan, :]
+        ink = (sub[:, :, 0] < 225) | (sub[:, :, 1] < 225) | (sub[:, :, 2] < 225)
+        col_ratio = np.mean(ink, axis=0)
+        x = 0
+        while x < len(col_ratio) and col_ratio[x] <= 0.003:
+            x += 1
+        if x >= len(col_ratio):
+            return ix1
+        r_start = x
+        while x < len(col_ratio) and col_ratio[x] > 0.003:
+            x += 1
+        r_w = x - r_start
+        if r_w < 1 or r_w > max_ruby_w:
+            return ix1
+        if float(np.max(col_ratio[r_start:x])) > 0.22:
+            return ix1
+        gap_start = x
+        while x < len(col_ratio) and col_ratio[x] <= 0.012:
+            x += 1
+        if x - gap_start >= 1 and x < len(col_ratio) and col_ratio[x] >= 0.08:
+            return ix1 + (gap_start + x) // 2
+        return ix1
+    sub = band[:, ix2 - max_scan:ix2, :]
+    ink = (sub[:, :, 0] < 225) | (sub[:, :, 1] < 225) | (sub[:, :, 2] < 225)
+    col_ratio = np.mean(ink, axis=0)
+    x = len(col_ratio) - 1
+    while x >= 0 and col_ratio[x] <= 0.003:
+        x -= 1
+    if x < 0:
+        return ix2
+    r_end = x + 1
+    while x >= 0 and col_ratio[x] > 0.003:
+        x -= 1
+    r_start = x + 1
+    r_w = r_end - r_start
+    if r_w < 1 or r_w > max_ruby_w:
+        return ix2
+    if float(np.max(col_ratio[r_start:r_end])) > 0.22:
+        return ix2
+    gap_end = r_start
+    while x >= 0 and col_ratio[x] <= 0.012:
+        x -= 1
+    if gap_end - (x + 1) >= 1 and x >= 0 and col_ratio[x] >= 0.08:
+        return ix2 - max_scan + (gap_end + x + 1) // 2
+    return ix2
+
+
 def _refine_vertical_split(
     rgb: Image.Image,
     initial_split: Optional[Tuple[Tuple[int, int, int, int], Tuple[int, int, int, int]]],
@@ -734,11 +809,13 @@ def _refine_vertical_split(
             return None
         if tx2 <= ix1 + 2:
             new_ix1 = _peel_side_text(arr, ix1, ix2, "left", orig_h=h, step_y=step_y)
+            new_ix1 = _peel_edge_ruby(arr, new_ix1, ix2, "left", orig_h=h)
             if new_ix1 > ix1:
                 ix1 = new_ix1
                 tx2 = new_ix1
         elif tx1 >= ix2 - 2:
             new_ix2 = _peel_side_text(arr, ix1, ix2, "right", orig_h=h, step_y=step_y)
+            new_ix2 = _peel_edge_ruby(arr, ix1, new_ix2, "right", orig_h=h)
             if new_ix2 < ix2:
                 ix2 = new_ix2
                 tx1 = new_ix2
@@ -755,8 +832,8 @@ def _refine_vertical_split(
             return None
         return ((ix1, 0, ix2, h), (tx1, 0, tx2, h))
 
-    left_cut = _peel_side_text(arr, 0, w, "left", orig_h=h, step_y=step_y)
-    right_cut = _peel_side_text(arr, 0, w, "right", orig_h=h, step_y=step_y)
+    left_cut = _peel_edge_ruby(arr, _peel_side_text(arr, 0, w, "left", orig_h=h, step_y=step_y), w, "left", orig_h=h)
+    right_cut = _peel_edge_ruby(arr, 0, _peel_side_text(arr, 0, w, "right", orig_h=h, step_y=step_y), "right", orig_h=h)
     cand = None
     if left_cut > 0 and right_cut == w:
         cand = ((left_cut, 0, w, h), (0, 0, left_cut, h))
@@ -796,7 +873,7 @@ def fast_find_vertical_split(
     initial_split = None
     if c_layout is not None:
         try:
-            initial_split = c_layout.find_vertical_split(rgb.tobytes(), w, h, rtl)
+            initial_split = c_layout.find_vertical_split(rgb_buffer(rgb), w, h, rtl)
         except Exception:
             initial_split = None
     return _refine_vertical_split(rgb, initial_split, read_direction=read_direction)

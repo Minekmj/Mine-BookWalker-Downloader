@@ -243,4 +243,13 @@ def resolve_split_pages(
         part = analyze_single(half, False)
         part.split_note = "양면 분할"
         results.append(part)
+    if mode == "novel" and len(results) == 2 and results[0].is_blank is not True and results[1].is_blank is not True:
+        if results[0].is_illustration != results[1].is_illustration:
+            whole_a = analyze_novel_page(img, sensitivity=illust_sensitivity, small_illust=False)
+            if whole_a.is_illustration:
+                from core.vision.part_splitter import _looks_like_non_body_art
+                non_ill = results[1] if results[0].is_illustration else results[0]
+                if non_ill.image is not None and _looks_like_non_body_art(non_ill.image, img.size):
+                    non_ill.is_illustration = True
+                    non_ill.analysis_reason = "양면 삽화 연장 감지"
     return results

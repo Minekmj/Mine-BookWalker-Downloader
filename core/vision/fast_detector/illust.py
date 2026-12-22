@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from core.vision.fast_detector.c_bridge import c_illust, ensure_rgb
+from core.vision.fast_detector.c_bridge import c_illust, ensure_rgb, rgb_buffer
 
 
 def fast_detect_illustration_bounds(
@@ -17,10 +17,10 @@ def fast_detect_illustration_bounds(
         return (0, 0, width, height)
     if c_illust is not None:
         try:
-            return c_illust.detect_illustration_bounds(rgb.tobytes(), width, height, float(padding_ratio))
+            return c_illust.detect_illustration_bounds(rgb_buffer(rgb), width, height, float(padding_ratio))
         except Exception:
             pass
-    scale = min(1.0, 800.0 / max(width, height))
+    scale = min(1.0, 640.0 / max(width, height))
     small = rgb.resize((max(40, int(width * scale)), max(40, int(height * scale))), Image.Resampling.BILINEAR) if scale < 1.0 else rgb
     arr = np.asarray(small)
     h, w = arr.shape[:2]

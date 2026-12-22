@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from core.vision.fast_detector.c_bridge import c_header, c_margins, ensure_rgb
+from core.vision.fast_detector.c_bridge import c_header, c_margins, ensure_rgb, rgb_buffer
 
 
 def fast_is_blank(img: Image.Image, white_threshold: int = 248) -> bool:
@@ -14,10 +14,10 @@ def fast_is_blank(img: Image.Image, white_threshold: int = 248) -> bool:
     rgb = ensure_rgb(img)
     if c_margins is not None:
         try:
-            return bool(c_margins.is_blank_fast(rgb.tobytes(), w, h, int(white_threshold)))
+            return bool(c_margins.is_blank_fast(rgb_buffer(rgb), w, h, int(white_threshold)))
         except Exception:
             pass
-    small = rgb.resize((64, 64))
+    small = rgb.resize((64, 64), Image.Resampling.NEAREST)
     arr = np.asarray(small)
     return float(np.mean(np.min(arr, axis=2) < white_threshold)) < 0.002
 
@@ -35,13 +35,13 @@ def fast_trim_bounds(
     if c_margins is not None:
         try:
             return c_margins.find_trim_bounds(
-                rgb.tobytes(), w, h, int(white_threshold), float(noise_ratio), int(padding)
+                rgb_buffer(rgb), w, h, int(white_threshold), float(noise_ratio), int(padding)
             )
         except Exception:
             pass
     arr = np.asarray(rgb)
-    is_white = np.min(arr, axis=2) >= white_threshold
-    non_white = ~is_white
+    wt = int(white_threshold)
+    non_white = (arr[:, :, 0] < wt) | (arr[:, :, 1] < wt) | (arr[:, :, 2] < wt)
     row_ratios = np.mean(non_white, axis=1)
     col_ratios = np.mean(non_white, axis=0)
     y_indices = np.where(row_ratios > noise_ratio)[0]
@@ -64,7 +64,7 @@ def fast_has_center_gutter(img: Image.Image, white_threshold: int = 235) -> bool
     rgb = ensure_rgb(img)
     if c_margins is not None and hasattr(c_margins, "has_center_gutter_fast"):
         try:
-            return bool(c_margins.has_center_gutter_fast(rgb.tobytes(), w, h, int(white_threshold)))
+            return bool(c_margins.has_center_gutter_fast(rgb_buffer(rgb), w, h, int(white_threshold)))
         except Exception:
             pass
     x1 = int(w * 0.46)
@@ -91,7 +91,7 @@ def fast_detect_header_cut(img: Image.Image, top_pct: float) -> int:
     top_band = ensure_rgb(img.crop((0, 0, w, scan_h)))
     if c_header is not None:
         try:
-            return int(c_header.detect_header_cut_band(top_band.tobytes(), w, scan_h, h, float(top_pct)))
+            return int(c_header.detect_header_cut_band(rgb_buffer(top_band), w, scan_h, h, float(top_pct)))
         except Exception:
             pass
     arr = np.asarray(top_band)
@@ -157,7 +157,7 @@ def fast_should_skip_trim_hollow_rect(
         try:
             return bool(
                 c_margins.should_skip_trim_hollow_rect(
-                    rgb.tobytes(), w, h, x1, y1, x2, y2, int(white_threshold)
+                    rgb_buffer(rgb), w, h, x1, y1, x2, y2, int(white_threshold)
                 )
             )
         except Exception:

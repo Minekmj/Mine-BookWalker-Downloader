@@ -135,6 +135,7 @@ def split_illustration_side_crop(
     part: SplitPart,
     side_crop: Optional[Tuple[float, float]] = None,
     origin_key: str = "",
+    read_direction: str = "RTL",
 ) -> List[SplitPart]:
     if not side_crop or len(side_crop) != 2 or part.image is None:
         return [part]
@@ -150,45 +151,45 @@ def split_illustration_side_crop(
     if x2 - x1 < 10:
         return [part]
 
-    result: List[SplitPart] = []
+    is_ltr = str(read_direction or "RTL").upper() == "LTR"
+    right_part = None
+    left_part = None
     if rp > 0.0 and w - x2 >= 5:
         right_img = base_img.crop((x2, 0, w, h))
-        result.append(
-            SplitPart(
-                right_img,
-                "삽화 우측 본문 분리",
-                False,
-                "삽화에서 분리된 본문 (이전 페이지)",
-                header_cut_applied=part.header_cut_applied,
-                side_crop_origin_key=origin_key,
-            )
+        right_part = SplitPart(
+            right_img,
+            "삽화 우측 본문 분리",
+            False,
+            "삽화에서 분리된 본문 (다음 페이지)" if is_ltr else "삽화에서 분리된 본문 (이전 페이지)",
+            header_cut_applied=part.header_cut_applied,
+            side_crop_origin_key=origin_key,
+            side_crop_applied=True,
         )
 
     mid_img = base_img.crop((x1, 0, x2, h))
-    result.append(
-        SplitPart(
-            mid_img,
-            part.split_note,
-            True,
-            part.analysis_reason,
-            header_cut_applied=part.header_cut_applied,
-            detected_header_cut_y=part.detected_header_cut_y,
-            is_mini_illust=part.is_mini_illust,
-            side_crop_origin_key=origin_key,
-        )
+    mid_part = SplitPart(
+        mid_img,
+        part.split_note,
+        True,
+        part.analysis_reason,
+        header_cut_applied=part.header_cut_applied,
+        detected_header_cut_y=part.detected_header_cut_y,
+        is_mini_illust=part.is_mini_illust,
+        side_crop_origin_key=origin_key,
+        side_crop_applied=True,
     )
 
     if lp > 0.0 and x1 >= 5:
         left_img = base_img.crop((0, 0, x1, h))
-        result.append(
-            SplitPart(
-                left_img,
-                "삽화 좌측 본문 분리",
-                False,
-                "삽화에서 분리된 본문 (다음 페이지)",
-                header_cut_applied=part.header_cut_applied,
-                side_crop_origin_key=origin_key,
-            )
+        left_part = SplitPart(
+            left_img,
+            "삽화 좌측 본문 분리",
+            False,
+            "삽화에서 분리된 본문 (이전 페이지)" if is_ltr else "삽화에서 분리된 본문 (다음 페이지)",
+            header_cut_applied=part.header_cut_applied,
+            side_crop_origin_key=origin_key,
+            side_crop_applied=True,
         )
 
-    return result
+    ordered = [left_part, mid_part, right_part] if is_ltr else [right_part, mid_part, left_part]
+    return [p for p in ordered if p is not None]

@@ -111,8 +111,20 @@ class PreviewActionsMixin:
         if not self._preview_files or not self._is_novel():
             return
         fname = self._preview_files[self._cur_file_idx].name
-        self._illust_no_merge[fname] = True
-        self.adv["illust_no_merge"] = dict(self._illust_no_merge)
+        cur_parts = self._current_resolved_parts() or []
+        cur_note = ""
+        if 0 <= self._cur_sub_idx < len(cur_parts):
+            cur_note = str(getattr(cur_parts[self._cur_sub_idx], "split_note", "") or "")
+        if cur_note == "양면 본문 병합":
+            force_merge_map = getattr(self, "_force_spread_merge", None)
+            if force_merge_map is None:
+                self._force_spread_merge = {}
+                force_merge_map = self._force_spread_merge
+            force_merge_map.pop(fname, None)
+            self.adv["force_spread_merge"] = dict(force_merge_map)
+        else:
+            self._illust_no_merge[fname] = True
+            self.adv["illust_no_merge"] = dict(self._illust_no_merge)
         if hasattr(self, "_resolved_page_cache"):
             self._resolved_page_cache.pop(self._cur_file_idx, None)
         if hasattr(self, "_invalidate_preview_qimg_file"):
@@ -124,36 +136,40 @@ class PreviewActionsMixin:
         if not self._preview_files or not self._is_novel():
             return
         fname = self._preview_files[self._cur_file_idx].name
-        was_no_merge = bool(self._illust_no_merge.pop(fname, False))
-        self.adv["illust_no_merge"] = dict(self._illust_no_merge)
-        base_parts = getattr(self, "_analysis_cache", {}).get(self._cur_file_idx) or self._current_resolved_parts() or []
-        non_blank = [
-            (idx, bp) for idx, bp in enumerate(base_parts)
-            if not (bp.is_blank if bp.is_blank is not None else False)
-        ]
-        all_illust = len(non_blank) >= 2 and all(
-            bool(self._classification_overrides.get(
-                self._classification_key(self._cur_file_idx, idx, bp),
-                bp.is_illustration,
-            ))
-            for idx, bp in non_blank
-        )
-        if was_no_merge and all_illust:
+        cur_parts = self._current_resolved_parts() or []
+        cur_note = ""
+        cur_is_illust = False
+        if 0 <= self._cur_sub_idx < len(cur_parts):
+            cur_note = str(getattr(cur_parts[self._cur_sub_idx], "split_note", "") or "")
+            cur_is_illust = bool(getattr(cur_parts[self._cur_sub_idx], "is_illustration", False))
+        if cur_note.startswith("본문·삽화 분할"):
+            self._no_auto_separate[fname] = True
+            self.adv["no_auto_separate"] = dict(self._no_auto_separate)
             if hasattr(self, "_resolved_page_cache"):
                 self._resolved_page_cache.pop(self._cur_file_idx, None)
+            if hasattr(self, "_invalidate_preview_qimg_file"):
+                self._invalidate_preview_qimg_file(self._cur_file_idx)
             self.settingsChanged.emit()
             self._cur_sub_idx = 0
+            self._restart_analysis()
             self._refresh_preview()
             return
-        self._no_auto_separate[fname] = True
-        self.adv["no_auto_separate"] = dict(self._no_auto_separate)
+        if cur_is_illust:
+            self._illust_no_merge.pop(fname, None)
+            self.adv["illust_no_merge"] = dict(self._illust_no_merge)
+        else:
+            force_merge_map = getattr(self, "_force_spread_merge", None)
+            if force_merge_map is None:
+                self._force_spread_merge = {}
+                force_merge_map = self._force_spread_merge
+            force_merge_map[fname] = True
+            self.adv["force_spread_merge"] = dict(force_merge_map)
         if hasattr(self, "_resolved_page_cache"):
             self._resolved_page_cache.pop(self._cur_file_idx, None)
         if hasattr(self, "_invalidate_preview_qimg_file"):
             self._invalidate_preview_qimg_file(self._cur_file_idx)
         self.settingsChanged.emit()
         self._cur_sub_idx = 0
-        self._restart_analysis()
         self._refresh_preview()
 
     def _on_preview_illust_trim_toggled(self, checked: bool):

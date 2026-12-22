@@ -2,6 +2,7 @@
   if (typeof window.__bwDlCleanup === "function") window.__bwDlCleanup();
   const STORAGE_KEY = "bw_dl_crop_v1";
   const SAVE_URL = "http://127.0.0.1:@@SERVER_PORT@@/save";
+  const SETTING_URL = "http://127.0.0.1:@@SERVER_PORT@@/setting";
   const OPEN_FOLDER_URL = "http://127.0.0.1:@@SERVER_PORT@@/open-folder";
   const CONFIG = {
     IDLE_MS: @@IDLE_MS@@,
@@ -9,12 +10,14 @@
     START_PAGE: @@START_PAGE@@,
     MAX_WAIT_MS: 15000,
     MOVE_WAIT_MS: 10000,
-    POLL_INTERVAL_MS: 250,
-    AFTER_CLICK_MS: 150,
+    POLL_INTERVAL_MS: 40,
+    AFTER_CLICK_MS: 40,
     DPR_SCALE: @@DPR@@,
     AUTO_FIT_ON_START: true,
     READ_DIRECTION: "RTL",
     IMAGE_STABLE_COUNT: 2,
+    MIN_CANVAS_STABLE_MS: 100,
+    MAX_INFLIGHT_UPLOADS: 4,
   };
   const DEFAULT_CROP = { top: 0, bottom: 0, left: 0, right: 0 };
   const MODE_CROPS = {
@@ -37,12 +40,55 @@
   }
   loadCrop();
   const CROP = { ...DEFAULT_CROP };
+  let cropSaveTimer = null;
+  function applyParsedCropSettings(parsed) {
+    if (!parsed || typeof parsed !== "object") return false;
+    let changed = false;
+    if (parsed.horizontal || parsed.vertical) {
+      if (parsed.horizontal) { Object.assign(MODE_CROPS.horizontal, DEFAULT_CROP, parsed.horizontal); changed = true; }
+      if (parsed.vertical) { Object.assign(MODE_CROPS.vertical, DEFAULT_CROP, parsed.vertical); changed = true; }
+    } else if ("top" in parsed || "bottom" in parsed || "left" in parsed || "right" in parsed) {
+      Object.assign(MODE_CROPS.horizontal, DEFAULT_CROP, parsed);
+      Object.assign(MODE_CROPS.vertical, DEFAULT_CROP, parsed);
+      changed = true;
+    }
+    return changed;
+  }
+  async function loadCropFromServer() {
+    try {
+      const res = await fetch(SETTING_URL, { method: "GET", cache: "no-store" });
+      if (!res.ok) return;
+      const parsed = await res.json();
+      if (applyParsedCropSettings(parsed)) {
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(MODE_CROPS)); } catch {}
+        if (typeof applyCropMode === "function") applyCropMode(true);
+        if (typeof syncInputsFromState === "function") syncInputsFromState();
+        if (typeof updateCropVisuals === "function") updateCropVisuals();
+      }
+    } catch {}
+  }
+  function pushCropToServer(payload) {
+    fetch(SAVE_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }).catch(() => {});
+  }
   function saveCrop() {
     try {
       if (cropMode === "horizontal" || cropMode === "vertical") {
         MODE_CROPS[cropMode] = { ...CROP };
       }
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(MODE_CROPS));
+      const snapshot = {
+        horizontal: { ...MODE_CROPS.horizontal },
+        vertical: { ...MODE_CROPS.vertical },
+      };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
+      if (cropSaveTimer) clearTimeout(cropSaveTimer);
+      cropSaveTimer = setTimeout(() => {
+        cropSaveTimer = null;
+        pushCropToServer(snapshot);
+      }, 120);
     } catch {}
   }
   const nativeDpr = window.devicePixelRatio || 1;
@@ -51,11 +97,14 @@
     if (CONFIG.DPR_SCALE <= 1) return;
     try {
       const requested = Math.max(1, Math.min(4, Number(CONFIG.DPR_SCALE) || 1));
-      const maxSafe = Math.max(1, Math.floor(12000 / Math.max(1, window.innerWidth)));
+      const maxSafe = Math.max(1, Math.floor(12000 / Math.max(1, window.innerWidth, window.innerHeight)));
       const target = Math.min(requested, maxSafe);
       if (target <= nativeDpr) return;
       Object.defineProperty(window, "devicePixelRatio", { configurable: true, get: () => target });
       window.dispatchEvent(new Event("resize"));
+      if (window.jQuery) {
+        try { window.jQuery(window).trigger("resize"); } catch {}
+      }
     } catch {}
   }
   function restoreDprOverride() {
@@ -64,6 +113,9 @@
       if (ownDprDesc) Object.defineProperty(window, "devicePixelRatio", ownDprDesc);
       else delete window.devicePixelRatio;
       window.dispatchEvent(new Event("resize"));
+      if (window.jQuery) {
+        try { window.jQuery(window).trigger("resize"); } catch {}
+      }
     } catch {}
   }
   applyDprOverride();
@@ -696,7 +748,8 @@
     cropToggleBtn.classList.toggle("active", on);
     if (on) {
       lastRectKey = "";
-      if (rafId) cancelAnimationFrame(rafId);
+      if (cropSaveTimer) { clearTimeout(cropSaveTimer); cropSaveTimer = null; }
+    if (rafId) cancelAnimationFrame(rafId);
       syncOverlayLoop();
     } else overlay.style.display = "none";
   }
@@ -770,6 +823,7 @@
   syncInputsFromState();
   updateProgressUI();
   setShowCutLines(true);
+  loadCropFromServer();
   const sleep = (ms) => new Promise((resolve) => {
     sleepResolve = resolve;
     sleepTimer = setTimeout(() => {
@@ -922,13 +976,86 @@
     const parts = [];
     const vpRect = getContainerViewportRect(scrollContainer);
     const step = Math.max(120, Math.floor(scrollContainer.clientHeight * 0.85));
+    function getViewportSliceHash(targetVpRect) {
+      if (isViewportLoading()) return null;
+      const curCanvases = getVisibleCanvases();
+      if (!curCanvases.length) return null;
+      const hashes = [];
+      for (const c of curCanvases) {
+        const r = c.getBoundingClientRect();
+        const ix1 = Math.max(r.left, targetVpRect.left);
+        const ix2 = Math.min(r.right, targetVpRect.right);
+        const iy1 = Math.max(r.top, targetVpRect.top);
+        const iy2 = Math.min(r.bottom, targetVpRect.bottom);
+        if (ix2 - ix1 < 5 || iy2 - iy1 < 5) continue;
+        const scaleX = c.width / r.width;
+        const scaleY = c.height / r.height;
+        const sx = Math.max(0, Math.round((ix1 - r.left) * scaleX));
+        const sy = Math.max(0, Math.round((iy1 - r.top) * scaleY));
+        const sw = Math.min(c.width - sx, Math.round((ix2 - ix1) * scaleX));
+        const sh = Math.min(c.height - sy, Math.round((iy2 - iy1) * scaleY));
+        if (sw < 5 || sh < 5) continue;
+        sigProbeCtx.clearRect(0, 0, 64, 64);
+        sigProbeCtx.drawImage(c, sx, sy, sw, sh, 0, 0, 64, 64);
+        const data = sigProbeCtx.getImageData(0, 0, 64, 64).data;
+        let transparentCount = 0;
+        let h = 2166136261 >>> 0;
+        for (let y = 0; y < 64; y++) {
+          for (let x = 0; x < 64; x++) {
+            const i = (y * 64 + x) * 4;
+            const r0 = data[i], g0 = data[i + 1], b0 = data[i + 2], a0 = data[i + 3];
+            if (x >= 2 && x <= 61 && y >= 2 && y <= 61 && a0 < 250) {
+              transparentCount++;
+              if (transparentCount >= 4) return null;
+            }
+            h ^= r0; h = Math.imul(h, 16777619) >>> 0;
+            h ^= g0; h = Math.imul(h, 16777619) >>> 0;
+            h ^= b0; h = Math.imul(h, 16777619) >>> 0;
+            h ^= a0; h = Math.imul(h, 16777619) >>> 0;
+          }
+        }
+        hashes.push(`${sw}x${sh}:${h.toString(16)}`);
+      }
+      return hashes.length ? hashes.join("|") : null;
+    }
+    async function waitForScrollSliceReady(prevHash, requireDiff) {
+      const start = Date.now();
+      let candidate = null;
+      let candidateSince = 0;
+      let stableCount = 0;
+      while (isRunning && !forceCaptureRequested && !forceMoveRequested && Date.now() - start < CONFIG.MOVE_WAIT_MS) {
+        const curHash = getViewportSliceHash(vpRect);
+        const now = Date.now();
+        const diffOk = !requireDiff || prevHash === null || curHash !== prevHash;
+        if (curHash && diffOk) {
+          if (curHash === candidate) {
+            stableCount++;
+            if (stableCount >= CONFIG.IMAGE_STABLE_COUNT && now - candidateSince >= CONFIG.MIN_CANVAS_STABLE_MS) {
+              return curHash;
+            }
+          } else {
+            candidate = curHash;
+            candidateSince = now;
+            stableCount = 1;
+          }
+        } else {
+          candidate = null;
+          candidateSince = 0;
+          stableCount = 0;
+        }
+        await sleep(CONFIG.POLL_INTERVAL_MS);
+      }
+      return getViewportSliceHash(vpRect);
+    }
     let capturedBottomCss = 0;
+    let prevSliceHash = null;
     let pos = 0;
     while (isRunning) {
       scrollContainer.scrollTop = pos;
-      await sleep(220);
-      await waitForNetworkIdle();
+      await sleep(CONFIG.AFTER_CLICK_MS);
       const curTop = scrollContainer.scrollTop;
+      const curHash = await waitForScrollSliceReady(prevSliceHash, pos > 0);
+      if (curHash) prevSliceHash = curHash;
       const curCanvases = getVisibleCanvases();
       if (curCanvases.length) {
         const overlapCss = Math.max(0, capturedBottomCss - curTop);
@@ -963,43 +1090,107 @@
   function canvasToBlob(canvas) {
     return new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
   }
+  const sigProbeCanvas = document.createElement("canvas");
+  sigProbeCanvas.width = 64;
+  sigProbeCanvas.height = 64;
+  const sigProbeCtx = sigProbeCanvas.getContext("2d", { willReadFrequently: true });
+  function isViewportLoading() {
+    const vp = document.querySelector(".currentScreen") || document.getElementById("renderer") || document;
+    const loaders = vp.querySelectorAll(".loading");
+    for (const el of loaders) {
+      const cs = getComputedStyle(el);
+      if (cs.visibility === "hidden" || cs.display === "none") continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 1 && rect.height > 1) return true;
+    }
+    return false;
+  }
+  function fastCanvasHash(canvas) {
+    sigProbeCtx.clearRect(0, 0, 64, 64);
+    sigProbeCtx.drawImage(canvas, 0, 0, 64, 64);
+    const data = sigProbeCtx.getImageData(0, 0, 64, 64).data;
+    const r0 = data[0], g0 = data[1], b0 = data[2], a0 = data[3];
+    let blank = true;
+    let transparentCount = 0;
+    let h = 2166136261 >>> 0;
+    for (let y = 0; y < 64; y++) {
+      for (let x = 0; x < 64; x++) {
+        const i = (y * 64 + x) * 4;
+        const r = data[i], g = data[i + 1], b = data[i + 2], a = data[i + 3];
+        if (x >= 2 && x <= 61 && y >= 2 && y <= 61 && a < 250) {
+          transparentCount++;
+          if (transparentCount >= 4) return null;
+        }
+        if (blank && (Math.abs(r - r0) > 3 || Math.abs(g - g0) > 3 || Math.abs(b - b0) > 3 || Math.abs(a - a0) > 3)) {
+          blank = false;
+        }
+        h ^= r; h = Math.imul(h, 16777619) >>> 0;
+        h ^= g; h = Math.imul(h, 16777619) >>> 0;
+        h ^= b; h = Math.imul(h, 16777619) >>> 0;
+        h ^= a; h = Math.imul(h, 16777619) >>> 0;
+      }
+    }
+    return blank ? null : h.toString(16);
+  }
   async function getCanvasSignature() {
+    if (isViewportLoading()) return null;
     const canvases = getVisibleCanvases();
     if (!canvases.length) return null;
     const signatures = [];
     for (const canvas of canvases) {
-      if (isBlankCanvas(canvas)) return null;
-      const blob = await canvasToBlob(canvas);
-      if (!blob || blob.size < 2000) return null;
-      signatures.push(`${canvas.width}x${canvas.height}:${await sha256(blob)}`);
+      if (canvas.width < 10 || canvas.height < 10) return null;
+      const hash = fastCanvasHash(canvas);
+      if (!hash) return null;
+      signatures.push(`${canvas.width}x${canvas.height}:${hash}`);
     }
     return signatures.join("|");
   }
-  async function waitForPageAdvance(previousSignature, previousCounter) {
+  async function waitForCanvasStable(previousSignature, previousCounter, requireChange) {
     const start = Date.now();
     let candidate = null;
+    let candidateSince = 0;
     let stableCount = 0;
     while (isRunning && !forceCaptureRequested && !forceMoveRequested && Date.now() - start < CONFIG.MOVE_WAIT_MS) {
-      await waitForNetworkIdle();
-      if (!isRunning || forceCaptureRequested || forceMoveRequested) return null;
       if (isEndOfBook()) return null;
       const currentCounter = getPageCounter();
       const counterChanged = !!(previousCounter && currentCounter && currentCounter.current !== previousCounter.current);
       const current = await getCanvasSignature();
-      if (current && (counterChanged || current !== previousSignature)) {
-        if (current === candidate) stableCount++;
-        else {
+      const now = Date.now();
+      const changedEnough = !requireChange || (previousSignature === null) || counterChanged || (current !== previousSignature);
+      const quietTarget = (current && candidate === current && counterChanged)
+        ? Math.min(CONFIG.IDLE_MS, 250)
+        : CONFIG.IDLE_MS;
+      const netQuiet = (now - lastNetworkTime >= quietTarget) || (now - start >= CONFIG.MAX_WAIT_MS);
+      if (current && changedEnough && netQuiet) {
+        if (current === candidate) {
+          stableCount++;
+          if (stableCount >= CONFIG.IMAGE_STABLE_COUNT && now - candidateSince >= CONFIG.MIN_CANVAS_STABLE_MS) {
+            return current;
+          }
+        } else {
           candidate = current;
+          candidateSince = now;
           stableCount = 1;
         }
-        if (stableCount >= CONFIG.IMAGE_STABLE_COUNT) return current;
       } else {
-        candidate = null;
-        stableCount = 0;
+        if (current && changedEnough) {
+          if (current !== candidate) {
+            candidate = current;
+            candidateSince = now;
+            stableCount = 1;
+          }
+        } else {
+          candidate = null;
+          candidateSince = 0;
+          stableCount = 0;
+        }
       }
       await sleep(CONFIG.POLL_INTERVAL_MS);
     }
     return null;
+  }
+  async function waitForPageAdvance(previousSignature, previousCounter) {
+    return waitForCanvasStable(previousSignature, previousCounter, true);
   }
   async function blobToBase64(blob) {
     return new Promise((resolve, reject) => {
@@ -1010,11 +1201,14 @@
     });
   }
   async function saveImageToLocal(filename, blob) {
-    const data = await blobToBase64(blob);
     const res = await fetch(SAVE_URL, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title: document.title || "untitled", filename, data }),
+      headers: {
+        "Content-Type": "image/png",
+        "X-Title": encodeURIComponent(document.title || "untitled"),
+        "X-Filename": encodeURIComponent(filename),
+      },
+      body: blob,
     });
     if (!res.ok) throw new Error(`저장 실패 (${res.status})`);
   }
@@ -1022,6 +1216,55 @@
     const buf = await blob.arrayBuffer();
     const hashBuf = await crypto.subtle.digest("SHA-256", buf);
     return Array.from(new Uint8Array(hashBuf)).map((b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  function moveSliderToNextPage(previousCounter) {
+    const sliderEl = document.getElementById("pageSliderBar");
+    if (!sliderEl || !previousCounter || !previousCounter.total || previousCounter.total <= 1) {
+      return false;
+    }
+    if (previousCounter.current >= previousCounter.total) {
+      return false;
+    }
+    const rect = sliderEl.getBoundingClientRect();
+    if (!rect || rect.width < 10) return false;
+    const total = Math.max(1, Number(previousCounter.total));
+    const current = Math.max(1, Number(previousCounter.current));
+    const nextPage = Math.min(total, current + 1);
+    const isRtl = CONFIG.READ_DIRECTION === "RTL";
+    const ratio = isRtl
+      ? Math.max(0, Math.min(1, 1 - (nextPage - 1) / Math.max(1, total - 1)))
+      : Math.max(0, Math.min(1, (nextPage - 1) / Math.max(1, total - 1)));
+    const jq = window.jQuery || window.$;
+    if (jq && typeof jq === "function") {
+      try {
+        const $s = jq(sliderEl);
+        if (typeof $s.slider === "function" && ($s.data("ui-slider") || $s.data("uiSlider"))) {
+          const min = Number($s.slider("option", "min") || 0);
+          const max = Number($s.slider("option", "max") || total);
+          const targetVal = Math.round(min + (max - min) * ratio);
+          $s.slider("value", targetVal);
+          $s.trigger("slidestop", [{ value: targetVal, handle: sliderEl.querySelector(".ui-slider-handle") }]);
+          return true;
+        }
+      } catch {}
+    }
+    const x = Math.round(rect.left + rect.width * ratio);
+    const y = Math.round(rect.top + rect.height / 2);
+    const prevPtr = recOverlay.style.pointerEvents;
+    recOverlay.style.pointerEvents = "none";
+    try {
+      const opts = { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y, button: 0, buttons: 1 };
+      sliderEl.dispatchEvent(new MouseEvent("mousedown", opts));
+      document.dispatchEvent(new MouseEvent("mouseup", { ...opts, buttons: 0 }));
+      return true;
+    } catch {
+      return false;
+    } finally {
+      recOverlay.style.pointerEvents = prevPtr;
+    }
+  }
+  async function advancePage(previousCounter) {
+    clickLeftCenter();
   }
   function clickLeftCenter() {
     const x = 20;
@@ -1071,7 +1314,21 @@
     let screenIndex = 1;
     let previousSignature = null;
     let previousCounter = null;
+    let lastSavedSig = null;
     let emptyWaitStart = null;
+    const pendingUploads = new Set();
+    let uploadError = null;
+    async function enqueueUpload(filename, blob) {
+      if (uploadError) throw uploadError;
+      if (pendingUploads.size >= CONFIG.MAX_INFLIGHT_UPLOADS) {
+        await Promise.race(pendingUploads);
+        if (uploadError) throw uploadError;
+      }
+      const task = saveImageToLocal(filename, blob)
+        .catch((err) => { uploadError = err; })
+        .finally(() => { pendingUploads.delete(task); });
+      pendingUploads.add(task);
+    }
     try {
       while (isRunning) {
         if (forceMoveRequested) {
@@ -1087,7 +1344,6 @@
         }
         setStatus(`${screenIndex}화면 / ${pageNum - 1}장`);
         if (!forceCaptureRequested) {
-          if (!await waitForNetworkIdle()) break;
           if (!isRunning || isEndOfBook()) break;
           if (forceMoveRequested) continue;
         }
@@ -1106,7 +1362,7 @@
         const currentCounter = getPageCounter();
         const sameCounter = !!(previousCounter && currentCounter && previousCounter.current === currentCounter.current);
         if (!forceCaptureRequested && previousSignature !== null && (currentSignature === previousSignature || sameCounter)) {
-          setStatus(`화면 움직임 대기 중 (${pageNum - 1}장)`);
+          setStatus(`화면 로딩 대기 중 (${pageNum - 1}장)`);
           currentSignature = await waitForPageAdvance(previousSignature, previousCounter);
           if (!isRunning || isEndOfBook()) break;
           if (forceMoveRequested) continue;
@@ -1118,6 +1374,16 @@
             forceMoveRequested = true;
             continue;
           }
+        } else if (!forceCaptureRequested) {
+          setStatus(`캔버스 로딩 완료 대기 중 (${pageNum - 1}장)`);
+          const stableSig = await waitForCanvasStable(previousSignature, previousCounter, false);
+          if (!isRunning || isEndOfBook()) break;
+          if (forceMoveRequested) continue;
+          if (!stableSig) {
+            await sleep(CONFIG.POLL_INTERVAL_MS);
+            continue;
+          }
+          currentSignature = stableSig;
         }
         const forced = forceCaptureRequested;
         forceCaptureRequested = false;
@@ -1129,13 +1395,29 @@
         } else {
           targetCanvases = buildTargetCanvases(rawCanvases);
         }
+        let savedAny = false;
         for (const canvas of targetCanvases) {
           if (!isRunning) break;
+          if (!forced && isViewportLoading()) continue;
           if (!forced && isBlankCanvas(canvas)) continue;
+          const imgHash = fastCanvasHash(canvas);
+          if (!forced && !imgHash) continue;
+          const fullSig = imgHash ? `${canvas.width}x${canvas.height}:${imgHash}` : null;
+          if (!forced && fullSig && fullSig === lastSavedSig) {
+            setStatus(`중복 이미지 건너뜀 (${pageNum - 1}장)`);
+            continue;
+          }
           const blob = await canvasToBlob(canvas);
           if (!blob || (!forced && blob.size < 2000)) continue;
-          await saveImageToLocal(`p${pageNum}.png`, blob);
+          await enqueueUpload(`p${pageNum}.png`, blob);
+          if (fullSig) lastSavedSig = fullSig;
+          savedAny = true;
           pageNum++;
+        }
+        if (!forced && !savedAny) {
+          setStatus(`새 이미지 로딩 대기 중 (${pageNum - 1}장)`);
+          await sleep(CONFIG.POLL_INTERVAL_MS);
+          continue;
         }
         previousSignature = currentSignature || await getCanvasSignature();
         previousCounter = getPageCounter();
@@ -1151,10 +1433,15 @@
         } else {
           setStatus(`이동 중 (${pageNum - 1}장)`);
           lastNetworkTime = Date.now();
-          clickLeftCenter();
+          await advancePage(previousCounter);
           await sleep(CONFIG.AFTER_CLICK_MS);
         }
       }
+      if (pendingUploads.size > 0) {
+        setStatus(`남은 저장 완료 대기 중 (${pendingUploads.size}건)`);
+        await Promise.all(pendingUploads);
+      }
+      if (uploadError) throw uploadError;
       window.__bwDlCleanup();
     } catch (err) {
       isRunning = false;

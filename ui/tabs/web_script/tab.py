@@ -1,5 +1,7 @@
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import unquote
 import base64
 import json
 import os
@@ -10,8 +12,13 @@ import threading
 from PySide6.QtCore import Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QApplication, QComboBox, QFormLayout, QGroupBox, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget
-from core.config.paths import OUT_IMG
+from core.config.paths import OUT_IMG, ROOT_DIR
 from ui.tabs.web_script.template import render_web_script
+
+DEFAULT_CROP_SETTINGS = {
+    "horizontal": {"top": 0, "bottom": 0, "left": 0, "right": 0},
+    "vertical": {"top": 0, "bottom": 0, "left": 0, "right": 0},
+}
 
 
 def _sanitize_name(name: str) -> str:
@@ -39,13 +46,19 @@ class WebScriptTab(QWidget):
         root = QVBoxLayout(self)
         root.setSpacing(16)
         self.combo_dpr = QComboBox()
+        
+        self.combo_dpr.hide()
+        
         self.combo_dpr.addItem("4x 최고화질", 6)
         self.combo_dpr.addItem("3x 초고화질", 5)
         self.combo_dpr.addItem("2x 고화질", 4)
-        self.combo_dpr.addItem("1x 원본(권장)", 3)
-        dpr_index = self.combo_dpr.findData(int(initial_settings.get("web_dpr_scale", 3)))
-        if dpr_index >= 0:
-            self.combo_dpr.setCurrentIndex(dpr_index)
+        self.combo_dpr.addItem("1x 원본", 3)
+        
+        self.combo_dpr.setCurrentIndex(3)
+        
+        # dpr_index = self.combo_dpr.findData(int(initial_settings.get("web_dpr_scale", 3)))
+        # if dpr_index >= 0:
+        #     self.combo_dpr.setCurrentIndex(dpr_index)
 
         self.spin_idle = QSpinBox()
         self.spin_idle.setRange(5, 10000)
@@ -68,8 +81,8 @@ class WebScriptTab(QWidget):
         form.setContentsMargins(18, 22, 18, 16)
         form.setHorizontalSpacing(18)
         form.setVerticalSpacing(14)
-        form.addRow("해상도 배율", self.combo_dpr)
-        form.addRow("네트워크 대기 (IDLE)", self.spin_idle)
+        form.addRow("", self.combo_dpr)
+        form.addRow("네트워크 대기", self.spin_idle)
         form.addRow("최소 대기 시간", self.spin_min_wait)
         form.addRow("이어하기 시작 번호", self.spin_start_page)
         root.addWidget(cfg_box)
@@ -114,63 +127,168 @@ class WebScriptTab(QWidget):
 
     def _start_save_server(self) -> int:
         base_dir = Path(OUT_IMG)
+        setting_path = Path(ROOT_DIR) / "web_crop_settings.json"
+        setting_lock = threading.Lock()
+        write_pool = ThreadPoolExecutor(max_workers=8)
+        created_dirs = set()
+        dirs_lock = threading.Lock()
+
+        def _cleanup_old_files(out_dir: Path):
+            try:
+                for old_file in out_dir.glob("*.old"):
+                    if old_file.is_file():
+                        try:
+                            old_file.unlink()
+                        except OSError:
+                            pass
+            except OSError:
+                pass
+
+        def _ensure_dir(out_dir: Path):
+            key = str(out_dir)
+            if key in created_dirs:
+                return
+            with dirs_lock:
+                if key not in created_dirs:
+                    out_dir.mkdir(parents=True, exist_ok=True)
+                    _cleanup_old_files(out_dir)
+                    created_dirs.add(key)
+
+        def _write_image_task(out_dir: Path, filename: str, raw: bytes):
+            _ensure_dir(out_dir)
+            target = out_dir / filename
+            if target.exists():
+                old_target = target.with_name(target.name + ".old")
+                try:
+                    if old_target.exists():
+                        old_target.unlink()
+                    target.replace(old_target)
+                except OSError:
+                    pass
+            try:
+                target.write_bytes(raw)
+            except OSError:
+                old_target = target.with_name(target.name + ".old")
+                try:
+                    if old_target.exists():
+                        old_target.unlink()
+                    if target.exists():
+                        target.replace(old_target)
+                except OSError:
+                    pass
+                target.write_bytes(raw)
+
+        def _read_crop_settings() -> dict:
+            with setting_lock:
+                if not setting_path.is_file():
+                    return {k: dict(v) for k, v in DEFAULT_CROP_SETTINGS.items()}
+                try:
+                    loaded = json.loads(setting_path.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        return loaded
+                except Exception:
+                    pass
+                return {k: dict(v) for k, v in DEFAULT_CROP_SETTINGS.items()}
+
+        def _write_crop_settings(payload: dict):
+            data = payload.get("setting", payload) if isinstance(payload, dict) else {}
+            if not isinstance(data, dict):
+                data = {}
+            with setting_lock:
+                setting_path.parent.mkdir(parents=True, exist_ok=True)
+                tmp_path = setting_path.with_suffix(".json.tmp")
+                tmp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+                tmp_path.replace(setting_path)
 
         class SaveHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
             def _send_cors(self):
                 self.send_header("Access-Control-Allow-Origin", "*")
-                self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
-                self.send_header("Access-Control-Allow-Headers", "Content-Type")
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Title, X-Filename")
                 self.send_header("Access-Control-Allow-Private-Network", "true")
+
+            def _send_bytes(self, status: int, body: bytes, content_type: str = "text/plain; charset=utf-8"):
+                self.send_response(status)
+                self._send_cors()
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
 
             def do_OPTIONS(self):
                 self.send_response(204)
                 self._send_cors()
+                self.send_header("Content-Length", "0")
                 self.end_headers()
 
+            def do_GET(self):
+                route = self.path.split("?", 1)[0]
+                if route == "/setting":
+                    try:
+                        body = json.dumps(_read_crop_settings(), ensure_ascii=False).encode("utf-8")
+                        self._send_bytes(200, body, "application/json; charset=utf-8")
+                    except Exception as e:
+                        self._send_bytes(500, str(e).encode("utf-8"))
+                    return
+                self._send_bytes(404, b"not found")
+
             def do_POST(self):
-                if self.path == "/open-folder":
+                route = self.path.split("?", 1)[0]
+                if route == "/open-folder":
                     try:
                         length = int(self.headers.get("Content-Length", "0"))
                         raw_body = self.rfile.read(length).decode("utf-8") if length > 0 else "{}"
                         payload = json.loads(raw_body or "{}")
                         title = _sanitize_name(payload.get("title", ""))
                         out_dir = base_dir / title
-                        out_dir.mkdir(parents=True, exist_ok=True)
+                        _ensure_dir(out_dir)
                         _open_folder_in_explorer(out_dir)
-                        self.send_response(200)
-                        self._send_cors()
-                        self.end_headers()
-                        self.wfile.write(b"ok")
+                        self._send_bytes(200, b"ok")
                     except Exception as e:
-                        self.send_response(500)
-                        self._send_cors()
-                        self.end_headers()
-                        self.wfile.write(str(e).encode("utf-8"))
+                        self._send_bytes(500, str(e).encode("utf-8"))
                     return
 
-                if self.path != "/save":
-                    self.send_response(404)
-                    self._send_cors()
-                    self.end_headers()
+                if route == "/setting":
+                    try:
+                        length = int(self.headers.get("Content-Length", "0"))
+                        raw_body = self.rfile.read(length).decode("utf-8") if length > 0 else "{}"
+                        payload = json.loads(raw_body or "{}")
+                        _write_crop_settings(payload)
+                        self._send_bytes(200, b'{"ok":true}', "application/json; charset=utf-8")
+                    except Exception as e:
+                        self._send_bytes(500, str(e).encode("utf-8"))
                     return
+
+                if route != "/save":
+                    self._send_bytes(404, b"not found")
+                    return
+
                 try:
                     length = int(self.headers.get("Content-Length", "0"))
-                    payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                    ctype = (self.headers.get("Content-Type") or "").lower()
+                    raw_body = self.rfile.read(length) if length > 0 else b""
+                    if "image/" in ctype or "application/octet-stream" in ctype:
+                        title = _sanitize_name(unquote(self.headers.get("X-Title", "untitled")))
+                        filename = Path(unquote(self.headers.get("X-Filename", "page.png"))).name
+                        out_dir = base_dir / title
+                        write_pool.submit(_write_image_task, out_dir, filename, raw_body)
+                        self._send_bytes(200, b"ok")
+                        return
+                    payload = json.loads(raw_body.decode("utf-8") if raw_body else "{}")
+                    if isinstance(payload, dict) and "data" not in payload:
+                        _write_crop_settings(payload)
+                        self._send_bytes(200, b'{"ok":true}', "application/json; charset=utf-8")
+                        return
                     title = _sanitize_name(payload.get("title", ""))
                     filename = Path(payload.get("filename", "page.png")).name
                     raw = base64.b64decode(payload["data"])
                     out_dir = base_dir / title
-                    out_dir.mkdir(parents=True, exist_ok=True)
-                    (out_dir / filename).write_bytes(raw)
-                    self.send_response(200)
-                    self._send_cors()
-                    self.end_headers()
-                    self.wfile.write(b"ok")
+                    write_pool.submit(_write_image_task, out_dir, filename, raw)
+                    self._send_bytes(200, b"ok")
                 except Exception as e:
-                    self.send_response(500)
-                    self._send_cors()
-                    self.end_headers()
-                    self.wfile.write(str(e).encode("utf-8"))
+                    self._send_bytes(500, str(e).encode("utf-8"))
 
             def log_message(self, format, *args):
                 pass

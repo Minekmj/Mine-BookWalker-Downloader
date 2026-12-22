@@ -12,6 +12,33 @@ _STRAY_STRUCT_RE = re.compile(r"</?(?:title|bic|ft|toc_title|toc_entry|font|span
 _RUBY_BLOCK_RE = re.compile(r"<ruby\b[^>]*>(.*?)</ruby>", re.IGNORECASE | re.DOTALL)
 _RT_RP_RE = re.compile(r"<(?:rt|rp)\b[^>]*>.*?</(?:rt|rp)>", re.IGNORECASE | re.DOTALL)
 _STRAY_RUBY_TAG_RE = re.compile(r"</?(?:ruby|rt|rp|font|span)\b[^>]*>", re.IGNORECASE)
+_CUSTOM_RUBY_RE = re.compile(r"<r>([^<>]+)<p>([^<>]+)</p></r>", re.IGNORECASE)
+_CUSTOM_RUBY_BOLD_INNER_RE = re.compile(r"<r>\s*<b>([^<>]+)</b>\s*<p>([^<>]+)</p>\s*</r>", re.IGNORECASE)
+_CUSTOM_RUBY_P_BLOCK_RE = re.compile(r"<p\b[^>]*>[^<>]*</p>", re.IGNORECASE)
+_STRAY_CUSTOM_RUBY_RE = re.compile(r"</?(?:r|p)\b[^>]*>", re.IGNORECASE)
+
+
+def sanitize_custom_ruby_tags(text: str) -> str:
+    if not text or "<" not in text:
+        return text
+    text = _CUSTOM_RUBY_BOLD_INNER_RE.sub(r"<b><r>\1<p>\2</p></r></b>", text)
+    placeholders = []
+
+    def _keep(m):
+        base = m.group(1)
+        ruby = m.group(2)
+        if not base.strip() or not ruby.strip():
+            return base
+        idx = len(placeholders)
+        placeholders.append(f"<r>{base}<p>{ruby}</p></r>")
+        return f"\x00RUBY{idx}\x00"
+
+    cleaned = _CUSTOM_RUBY_RE.sub(_keep, text)
+    cleaned = _CUSTOM_RUBY_P_BLOCK_RE.sub("", cleaned)
+    cleaned = _STRAY_CUSTOM_RUBY_RE.sub("", cleaned)
+    for idx, val in enumerate(placeholders):
+        cleaned = cleaned.replace(f"\x00RUBY{idx}\x00", val)
+    return cleaned
 
 
 def strip_structure_tags(text: str) -> str:
@@ -25,7 +52,7 @@ def strip_ft_tags(text: str) -> str:
 
 
 def parse_inline_bold_spans(text: str, whole_bold: bool = False) -> List[TextSpan]:
-    text = strip_structure_tags(text)
+    text = sanitize_custom_ruby_tags(strip_structure_tags(text))
     if "<b>" in text.lower():
         parts = _BOLD_TAG_RE.split(text)
         spans: List[TextSpan] = []
@@ -232,6 +259,15 @@ def _has_repetition_loop(text: str) -> bool:
     return bool(re.search(r"(.{12,40})\1{4,}", text))
 
 
+def strip_custom_ruby_to_base(text: str) -> str:
+    if not text or "<" not in text:
+        return text
+    cleaned = _CUSTOM_RUBY_BOLD_INNER_RE.sub(r"<b>\1</b>", text)
+    cleaned = _CUSTOM_RUBY_RE.sub(r"\1", cleaned)
+    cleaned = _CUSTOM_RUBY_P_BLOCK_RE.sub("", cleaned)
+    return _STRAY_CUSTOM_RUBY_RE.sub("", cleaned)
+
+
 def strip_ruby_tags(text: str) -> str:
     if not text or "<" not in text:
         return text
@@ -265,3 +301,63 @@ def _loads_json_relaxed(raw_text: str):
                 return obj
             except Exception:
                 raise orig_exc
+
+def validate_inline_markup_tags(text: str) -> List[str]:
+    if not text or "<" not in text:
+        return []
+    errors: List[str] = []
+    if re.search(r"<r>\s*<b>", text, re.IGNORECASE):
+        errors.append("nested_bold_in_ruby")
+    b_depth = 0
+    for m in _BOLD_TAG_TOKEN_RE.finditer(text):
+        tok = m.group(1).lower()
+        if tok == "<b>":
+            b_depth += 1
+        else:
+            b_depth -= 1
+            if b_depth < 0:
+                errors.append("unmatched_close_b")
+                break
+    if b_depth > 0:
+        errors.append("unclosed_b")
+    if re.search(r"<b>\s*</b>", text, re.IGNORECASE):
+        errors.append("empty_b")
+    if re.search(r"<p\b[^>]*>\s*</p>", text, re.IGNORECASE):
+        errors.append("empty_p")
+    placeholders = []
+
+    def _mask(m):
+        base = m.group(1)
+        ruby = m.group(2)
+        if not base.strip() or not ruby.strip():
+            errors.append("empty_ruby_part")
+            return ""
+        idx = len(placeholders)
+        placeholders.append(m.group(0))
+        return f"\x00R{idx}\x00"
+
+    masked = _CUSTOM_RUBY_RE.sub(_mask, text)
+    if _STRAY_CUSTOM_RUBY_RE.search(masked):
+        errors.append("malformed_ruby_tag")
+    return errors
+
+
+def strip_unbalanced_bold_tags(text: str) -> str:
+    if not text or "<" not in text:
+        return text
+    if not re.search(r"</?b>", text, re.IGNORECASE):
+        return text
+    b_depth = 0
+    bad = False
+    for m in _BOLD_TAG_TOKEN_RE.finditer(text):
+        if m.group(1).lower() == "<b>":
+            b_depth += 1
+        else:
+            b_depth -= 1
+            if b_depth < 0:
+                bad = True
+                break
+    if bad or b_depth != 0:
+        return _BOLD_TAG_TOKEN_RE.sub("", text)
+    return re.sub(r"<b>\s*</b>", "", text, flags=re.IGNORECASE)
+

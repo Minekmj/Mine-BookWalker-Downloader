@@ -4,7 +4,8 @@ from typing import List, Optional
 
 from PySide6.QtCore import QThread, Signal
 
-from core.vision.image_utils import image_fingerprint, is_blank_image, load_image_rgb, save_tmp_image
+from core.vision.cache_store import put_cached_part
+from core.vision.image_utils import image_fingerprint, is_blank_image, load_image_rgb
 from core.vision.novel_detector import SplitPart
 from core.vision.page_pipeline import compute_base_parts
 
@@ -53,8 +54,7 @@ class PageAnalysisWorker(QThread):
                 return index, None
             fp = part.fingerprint or image_fingerprint(part.image)
             blank = part.is_blank if part.is_blank is not None else is_blank_image(part.image)
-            out_path = self._cache_dir / f"{index:05d}_{part_idx:02d}.png"
-            save_tmp_image(part.image, out_path)
+            out_path = put_cached_part(self._cache_dir, f"{index:05d}_{part_idx:02d}", part.image)
             cached_parts.append(
                 SplitPart(
                     None,

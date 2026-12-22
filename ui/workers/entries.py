@@ -174,6 +174,7 @@ class EntryMixin():
         fingerprint: Optional[str] = None,
         save_dir: Optional[Path] = None,
         side_crop: Optional[tuple] = None,
+        side_crop_applied: Optional[bool] = None,
     ):
         src_img = raw_image if raw_image is not None else part.image
         fp = fingerprint or part.fingerprint or image_fingerprint(src_img)
@@ -183,7 +184,7 @@ class EntryMixin():
             trim_override=trim_override,
             is_mini_illust=bool(getattr(part, "is_mini_illust", False)),
             side_crop=side_crop,
-            side_crop_applied=bool(getattr(part, "side_crop_applied", False)),
+            side_crop_applied=bool(getattr(part, "side_crop_applied", False)) if side_crop_applied is None else bool(side_crop_applied),
         )
         img_size = list(prepared.size)
         if save_dir is not None:

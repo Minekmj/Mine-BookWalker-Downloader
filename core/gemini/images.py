@@ -1,9 +1,11 @@
+from functools import lru_cache
 import io
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 
+@lru_cache(maxsize=64)
 def _load_banner_font(size: int):
     for font_name in ("arialbd.ttf", "DejaVuSans-Bold.ttf", "arial.ttf", "DejaVuSans.ttf"):
         try:
@@ -47,7 +49,7 @@ def detect_visual_line_spans(img: Image.Image, vertical_text: bool = True):
                 merged.append((rs, re_))
         spans = []
         for rs, re_ in merged:
-            if (re_ - rs + 1) >= 3 and int(ink[rs:re_ + 1].sum()) >= 12:
+            if (re_ - rs + 1) >= 2 and int(ink[rs:re_ + 1].sum()) >= 6:
                 spans.append((rs, re_))
         if len(spans) >= 3:
             widths = sorted(re_ - rs + 1 for rs, re_ in spans)
@@ -74,7 +76,7 @@ def detect_visual_line_spans(img: Image.Image, vertical_text: bool = True):
                     split_spans.append((rs, re_))
             for rs, re_ in spans:
                 _split_wide(rs, re_)
-            spans = [(rs, re_) for rs, re_ in split_spans if (re_ - rs + 1) >= 3 and int(ink[rs:re_ + 1].sum()) >= 12]
+            spans = [(rs, re_) for rs, re_ in split_spans if (re_ - rs + 1) >= 2 and int(ink[rs:re_ + 1].sum()) >= 6]
         spans.sort(key=lambda it: it[0], reverse=True)
         return spans
     else:
@@ -105,7 +107,7 @@ def detect_visual_line_spans(img: Image.Image, vertical_text: bool = True):
                 merged.append((rs, re_))
         spans = []
         for rs, re_ in merged:
-            if (re_ - rs + 1) >= 3 and int(ink[rs:re_ + 1].sum()) >= 12:
+            if (re_ - rs + 1) >= 2 and int(ink[rs:re_ + 1].sum()) >= 6:
                 spans.append((rs, re_))
         return spans
 
@@ -237,7 +239,7 @@ def annotate_line_numbers(img: Image.Image, vertical_text: bool = True, draw_gri
         return canvas
 
 
-def _make_labeled_png_bytes(img: Image.Image, seq_idx: int, page_no: int, total_count: int = 0, vertical_text: bool = True, already_numbered: bool = False, raw_img: Image.Image = None) -> bytes:
+def _make_labeled_png_bytes(img: Image.Image, seq_idx: int, page_no: int, total_count: int = 0, vertical_text: bool = True, already_numbered: bool = False, raw_img: Image.Image = None, as_jpeg: bool = False, quality_mode: str = "") -> bytes:
     if not already_numbered:
         img = annotate_line_numbers(img, vertical_text=vertical_text, draw_grid=True)
     elif raw_img is not None:
@@ -251,30 +253,68 @@ def _make_labeled_png_bytes(img: Image.Image, seq_idx: int, page_no: int, total_
             raw_crop = img.crop((side_est, 0, img.width, img.height)) if img.width > side_est else img
         img = draw_grid_on_numbered_image(img, raw_crop, vertical_text=vertical_text)
     w, h = img.size
-    top_h = max(38, int(round(w * 0.042)))
-    bot_h = max(28, int(round(w * 0.030)))
+    top_h = max(34, int(round(w * 0.042)))
+    bot_h = max(24, int(round(w * 0.030)))
     canvas = Image.new("RGB", (w, h + top_h + bot_h), (255, 255, 255))
     canvas.paste(img, (0, top_h))
 
     draw = ImageDraw.Draw(canvas)
-    
     draw.rectangle([0, 0, w, top_h - 1], fill=(17, 24, 39))
     draw.line([(0, top_h - 1), (w, top_h - 1)], fill=(250, 204, 21), width=2)
 
     seq_label = f"IMAGE #{seq_idx}/{total_count}" if total_count > 0 else f"IMAGE #{seq_idx}"
-    top_label = f'JSON KEY: "page{page_no}"   |   {seq_label}   |   PAGE {page_no}'
-    top_font = _load_banner_font(max(18, min(32, int(round(w * 0.026)))))
-    draw.text((12, max(4, (top_h - 22) // 2)), top_label, fill=(250, 204, 21), font=top_font)
+    top_label = f'JSON KEY: "page{page_no}"   |   {seq_label}   |   PAGE {page_no}' if w >= 420 else f'"page{page_no}" ({seq_idx})'
+    top_sz = max(10, min(32, int(round(w * 0.026))))
+    top_font = _load_banner_font(top_sz)
+    while top_sz > 9:
+        try:
+            tw = draw.textbbox((0, 0), top_label, font=top_font)[2]
+        except Exception:
+            break
+        if tw <= max(20, w - 16):
+            break
+        top_sz -= 1
+        top_font = _load_banner_font(top_sz)
+    draw.text((8, max(2, (top_h - top_sz - 2) // 2)), top_label, fill=(250, 204, 21), font=top_font)
 
     y_bot = top_h + h
     draw.rectangle([0, y_bot, w, y_bot + bot_h - 1], fill=(30, 41, 59))
     draw.line([(0, y_bot), (w, y_bot)], fill=(148, 163, 184), width=1)
-    bot_label = f'END OF {seq_label} ("page{page_no}")'
-    bot_font = _load_banner_font(max(14, min(24, int(round(w * 0.020)))))
-    draw.text((12, y_bot + max(3, (bot_h - 18) // 2)), bot_label, fill=(226, 232, 240), font=bot_font)
+    bot_label = f'END OF {seq_label} ("page{page_no}")' if w >= 420 else f'END "page{page_no}"'
+    bot_sz = max(9, min(24, int(round(w * 0.020))))
+    bot_font = _load_banner_font(bot_sz)
+    while bot_sz > 8:
+        try:
+            bw = draw.textbbox((0, 0), bot_label, font=bot_font)[2]
+        except Exception:
+            break
+        if bw <= max(20, w - 16):
+            break
+        bot_sz -= 1
+        bot_font = _load_banner_font(bot_sz)
+    draw.text((8, y_bot + max(2, (bot_h - bot_sz - 2) // 2)), bot_label, fill=(226, 232, 240), font=bot_font)
 
+    mode = (quality_mode or "").strip().lower()
+    if not mode:
+        mode = "fast" if as_jpeg else "lossless"
+    if mode == "high":
+        max_dim = max(canvas.width, canvas.height)
+        if max_dim > 2600:
+            scale = 2600.0 / float(max_dim)
+            canvas = canvas.resize((max(1, int(round(canvas.width * scale))), max(1, int(round(canvas.height * scale)))), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        canvas.save(buf, format="JPEG", quality=95, subsampling=0)
+        return buf.getvalue()
+    if mode == "fast":
+        max_dim = max(canvas.width, canvas.height)
+        if max_dim > 2200:
+            scale = 2200.0 / float(max_dim)
+            canvas = canvas.resize((max(1, int(round(canvas.width * scale))), max(1, int(round(canvas.height * scale)))), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        canvas.save(buf, format="JPEG", quality=88, subsampling=0)
+        return buf.getvalue()
     buf = io.BytesIO()
-    canvas.save(buf, format="PNG")
+    canvas.save(buf, format="PNG", compress_level=1)
     return buf.getvalue()
 
 

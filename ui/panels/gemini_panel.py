@@ -98,6 +98,12 @@ class GeminiPanel(QWidget):
         self.spin_retries.setRange(1, 20)
         self.spin_retries.setSuffix("회")
 
+        self.combo_thinking = QComboBox()
+        self.combo_thinking.addItem("꺼짐", "OFF")
+        self.combo_thinking.addItem("낮음", "LOW")
+        self.combo_thinking.addItem("보통", "MEDIUM")
+        self.combo_thinking.addItem("높음", "HIGH")
+
         cg.addWidget(QLabel("모델"), 0, 0)
         cg.addLayout(model_row, 0, 1, 1, 3)
         cg.addWidget(self.lbl_model_status, 1, 1, 1, 3)
@@ -113,6 +119,8 @@ class GeminiPanel(QWidget):
         cg.addWidget(self.spin_retries, 4, 1)
         cg.addWidget(QLabel("누적 온도 증가"), 4, 2)
         cg.addWidget(self.spin_temp_step, 4, 3)
+        cg.addWidget(QLabel("추론 능력"), 5, 0)
+        cg.addWidget(self.combo_thinking, 5, 1)
         root.addWidget(g_cfg)
 
         g_z = QGroupBox("Z-Score")
@@ -226,6 +234,7 @@ class GeminiPanel(QWidget):
         self.spin_z.interpretText()
         return {
             "gemini_model": self.combo_model.currentText().strip() or "gemini-3.1-flash-lite",
+            "gemini_thinking_level": self.combo_thinking.currentData() or "HIGH",
             "gemini_rpm": self.spin_rpm.value(),
             "gemini_max_concurrent": self.spin_concurrent.value(),
             "gemini_batch_size": self.spin_batch.value(),
@@ -239,6 +248,8 @@ class GeminiPanel(QWidget):
 
     def set_config(self, cfg: dict):
         self.combo_model.setCurrentText(str(cfg.get("gemini_model", "gemini-3.1-flash-lite")))
+        th_idx = self.combo_thinking.findData(str(cfg.get("gemini_thinking_level", "HIGH")).upper())
+        self.combo_thinking.setCurrentIndex(max(0, th_idx))
         self.spin_rpm.setValue(int(cfg.get("gemini_rpm", 10)))
         self.spin_concurrent.setValue(int(cfg.get("gemini_max_concurrent", 4)))
         self.spin_batch.setValue(int(cfg.get("gemini_batch_size", 4)))

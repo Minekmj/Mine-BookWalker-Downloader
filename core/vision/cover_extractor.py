@@ -23,7 +23,7 @@ from core.vision.image_utils import (
 from core.vision.mode_detector import detect_folder_mode
 
 TARGET_COVER_RATIO = 0.70
-CACHE_VERSION = 6
+CACHE_VERSION = 7
 
 Box = Tuple[int, int, int, int]
 
@@ -88,6 +88,84 @@ def _strip_outer_uniform_bars_box(img: Image.Image, max_ratio: float = 0.42) -> 
     return (x1, y1, x2, y2)
 
 
+def _find_color_cover_x_box(img: Image.Image) -> Optional[Box]:
+    w, h = img.size
+    if w < 120 or h < 80:
+        return None
+    tw = min(320, w)
+    th = max(40, int(round(h * (tw / float(w)))))
+    small = img.resize((tw, th), Image.Resampling.BILINEAR)
+    arr = np.asarray(small if small.mode == "RGB" else small.convert("RGB"), dtype=np.int16)
+    max_ch = np.max(arr, axis=2)
+    min_ch = np.min(arr, axis=2)
+    sat = max_ch - min_ch
+    is_color = sat > 20
+    is_dark = min_ch < 225
+    col_color = np.mean(is_color, axis=0)
+    col_dark = np.mean(is_dark, axis=0)
+    col_rich = (col_color >= 0.14) | (col_dark >= 0.55)
+    if float(np.mean(col_rich)) < 0.25 or float(np.mean(col_rich)) > 0.96:
+        return None
+    best_len = 0
+    best_span = None
+    i = 0
+    while i < tw:
+        if not col_rich[i]:
+            i += 1
+            continue
+        start = i
+        gap = 0
+        while i < tw:
+            if col_rich[i]:
+                gap = 0
+            else:
+                gap += 1
+                if gap > 3:
+                    break
+            i += 1
+        end = i - gap
+        if end - start > best_len:
+            best_len = end - start
+            best_span = (start, end)
+    if best_span is None:
+        return None
+    sx, ex = best_span
+    span_ratio = (ex - sx) / float(tw)
+    if span_ratio < 0.28 or span_ratio > 0.92:
+        return None
+    x1 = int(round((sx / float(tw)) * w))
+    x2 = int(round((ex / float(tw)) * w))
+    if x2 - x1 < 60:
+        return None
+    span_color = float(np.mean(col_color[sx:ex]))
+    span_dark = float(np.mean(col_dark[sx:ex]))
+    if span_color < 0.08 and span_dark < 0.45:
+        return None
+    return (x1, 0, x2, h)
+
+
+def _side_text_page_penalty(arr: np.ndarray) -> float:
+    h, w = arr.shape[:2]
+    if w < 40 or h < 40:
+        return 0.0
+    max_ch = np.max(arr, axis=2).astype(np.int16)
+    min_ch = np.min(arr, axis=2).astype(np.int16)
+    sat = max_ch - min_ch
+    col_white = np.mean(min_ch >= 236, axis=0)
+    col_sat = np.mean(sat > 20, axis=0)
+    col_low_art = (col_white >= 0.72) & (col_sat <= 0.04)
+    left_run = 0
+    while left_run < w // 2 and col_low_art[left_run]:
+        left_run += 1
+    right_run = 0
+    while right_run < w // 2 and col_low_art[w - 1 - right_run]:
+        right_run += 1
+    frac = (left_run + right_run) / float(w)
+    if frac >= 0.10:
+        return min(1.2, frac * 2.2)
+    return 0.0
+
+
 def _edge_uniformity_penalty(arr: np.ndarray) -> float:
     h, w = arr.shape[:2]
     if w < 20 or h < 20:
@@ -141,16 +219,19 @@ def _score_cover_candidate(
     min_ch = np.min(arr, axis=2).astype(np.int16)
     color_ratio = float(np.mean((max_ch - min_ch) > 26))
     edge_pen = _edge_uniformity_penalty(arr)
+    side_pen = _side_text_page_penalty(arr)
 
-    score = ratio_err + edge_pen - 0.02 * non_white - 0.02 * color_ratio
-    if "spread_right" in source_tag:
+    score = ratio_err + edge_pen + side_pen - 0.18 * non_white - 0.28 * color_ratio
+    if "artbox" in source_tag:
+        score -= 0.18
+    elif "spread_right" in source_tag:
         score -= 0.12
     elif "spread_left" in source_tag:
         score += 0.05
     elif "_right" in source_tag or "_left" in source_tag:
         score += 0.08
     if "strip" in source_tag or "trim" in source_tag or "bounds" in source_tag:
-        score -= 0.010
+        score -= 0.015
 
     return score
 
@@ -207,6 +288,10 @@ def _generate_cover_candidates(
                 and (rx - lx) >= 60
             )
 
+            art_box = _find_color_cover_x_box(base)
+            if art_box is not None:
+                split_variants.append((f"{tag}_artbox", _sub_box(pbox, art_box), base.crop(art_box)))
+
             if is_centered_margin_cover:
                 c_box = (lx, max(t_lr[1], s_lr[1]), rx, min(t_lr[3], s_lr[3]))
                 if c_box[3] - c_box[1] >= 60:
@@ -215,6 +300,7 @@ def _generate_cover_candidates(
                     split_variants.append((f"{tag}_whole", pbox, base))
             elif has_gutter and not is_blank_image(r_img):
                 split_variants.append((f"{tag}_spread_right", _sub_box(pbox, r_local), r_img))
+                split_variants.append((f"{tag}_left", _sub_box(pbox, l_local), l_img))
             else:
                 split_variants.append((f"{tag}_whole", pbox, base))
                 split_variants.append((f"{tag}_spread_right", _sub_box(pbox, r_local), r_img))

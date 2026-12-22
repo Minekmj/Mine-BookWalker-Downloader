@@ -193,7 +193,9 @@ class PreviewViewerMixin:
             self.chk_preview_illust_trim.setChecked(trim_this)
             self.chk_preview_illust_trim.blockSignals(False)
             self.chk_preview_illust_trim.setVisible(True)
-            self.btn_preview_unmerge.setVisible(part.split_note == "양면 삽화 병합")
+            self.btn_preview_unmerge.setText("본문 합치지 않기" if part.split_note == "양면 본문 병합" else "삽화 합치지 않기")
+            self.btn_preview_unmerge.setVisible(part.split_note in ("양면 삽화 병합", "양면 본문 병합"))
+            self.btn_preview_merge.setText("삽화 합치기")
             self.btn_preview_merge.setVisible(part.split_note.startswith("본문·삽화 분할") or (part.split_note == "양면 분할" and len(parts) >= 2))
 
             key = part.side_crop_origin_key or self._classification_key(file_idx, sub_idx, part)
@@ -225,7 +227,9 @@ class PreviewViewerMixin:
             self._set_status_label(self.lbl_preview_type, "statusWarn", f"{page_disp}{cover_tag} · {fname}{sub_label} · 삽화")
         else:
             self.chk_preview_illust_trim.setVisible(False)
-            self.btn_preview_unmerge.setVisible(False)
+            self.btn_preview_unmerge.setText("삽화 합치지 않기" if part.split_note == "양면 삽화 병합" else "본문 합치지 않기")
+            self.btn_preview_unmerge.setVisible(part.split_note in ("양면 삽화 병합", "양면 본문 병합"))
+            self.btn_preview_merge.setText("본문 합치기")
             self.btn_preview_merge.setVisible(part.split_note.startswith("본문·삽화 분할") or (part.split_note == "양면 분할" and len(parts) >= 2))
             self._hide_side_crop_controls()
             self.preview_widget.set_hover_only(False)
@@ -370,6 +374,7 @@ class PreviewViewerMixin:
             "illust_no_merge": dict(self._illust_no_merge),
             "illust_side_crops": dict(self._illust_side_crops),
             "no_auto_separate": dict(self._no_auto_separate),
+            "force_spread_merge": dict(getattr(self, "_force_spread_merge", {})),
             "max_workers": int(self.adv.get("preview_workers", 4)),
         }
         dlg = getattr(self, "_gallery_dialog", None)

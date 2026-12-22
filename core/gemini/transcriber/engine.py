@@ -9,6 +9,10 @@ from core.gemini.markup import (
     _is_rate_limit_error,
     _is_transient_gemini_error,
     _loads_json_relaxed,
+    sanitize_custom_ruby_tags,
+    strip_custom_ruby_to_base,
+    strip_unbalanced_bold_tags,
+    validate_inline_markup_tags,
 )
 from core.gemini.page_stats import compute_page_ink_ratio
 from core.gemini.pool import GeminiKeyPool
@@ -33,6 +37,10 @@ class GeminiTranscriber(ReviewMixin):
         language: str = "ja",
         orientation: str = "vertical",
         extra_prompts: Optional[Dict[str, str]] = None,
+        image_quality: str = "lossless",
+        enable_ruby: bool = True,
+        enable_strong: bool = True,
+        thinking_level: str = "HIGH",
     ):
         self.pool = GeminiKeyPool(api_keys=api_keys, rpm_per_key=rpm_per_key)
         self.model_name = model_name.strip() or "gemini-3.1-flash-lite"
@@ -42,6 +50,12 @@ class GeminiTranscriber(ReviewMixin):
         self.language = language.lower()
         self.orientation = orientation.lower()
         self.extra_prompts = dict(extra_prompts or {})
+        iq = str(image_quality or "lossless").strip().lower()
+        self.image_quality = iq if iq in ("lossless", "high", "fast") else "lossless"
+        self.enable_ruby = bool(enable_ruby)
+        self.enable_strong = bool(enable_strong)
+        th = str(thinking_level or "HIGH").strip().upper()
+        self.thinking_level = th if th in ("OFF", "LOW", "MEDIUM", "HIGH") else "HIGH"
 
     def get_token_usage(self) -> Dict[str, int]:
         return self.pool.get_usage()
@@ -57,7 +71,7 @@ class GeminiTranscriber(ReviewMixin):
             )
         ]
         kwargs = {
-            "system_instruction": self._extra_prompt("prompt_extra_ocr") + build_transcribe_system_prompt(self.language, self.orientation),
+            "system_instruction": self._extra_prompt("prompt_extra_ocr") + build_transcribe_system_prompt(self.language, self.orientation, enable_ruby=self.enable_ruby, enable_strong=self.enable_strong),
             "temperature": float(max(0.0, min(1.5, temperature))),
             "max_output_tokens": 32768,
             "response_mime_type": "application/json",
@@ -66,10 +80,13 @@ class GeminiTranscriber(ReviewMixin):
         model_l = (model_to_use or "").lower()
         if hasattr(types_mod, "ThinkingConfig"):
             try:
+                th = getattr(self, "thinking_level", "HIGH")
                 if "gemini-3" in model_l:
-                    kwargs["thinking_config"] = types_mod.ThinkingConfig(thinking_level="HIGH")
+                    g3_map = {"OFF": "MINIMAL", "LOW": "LOW", "MEDIUM": "MEDIUM", "HIGH": "HIGH"}
+                    kwargs["thinking_config"] = types_mod.ThinkingConfig(thinking_level=g3_map.get(th, "HIGH"))
                 elif "gemini-2.5" in model_l:
-                    kwargs["thinking_config"] = types_mod.ThinkingConfig(thinking_budget=8192)
+                    b_map = {"OFF": 0, "LOW": 1024, "MEDIUM": 8192, "HIGH": 24576}
+                    kwargs["thinking_config"] = types_mod.ThinkingConfig(thinking_budget=b_map.get(th, 24576))
             except Exception:
                 pass
         return types_mod.GenerateContentConfig(**kwargs)
@@ -80,6 +97,7 @@ class GeminiTranscriber(ReviewMixin):
         temperature: float,
         model_override: Optional[str] = None,
         cancelled_fn: Optional[Callable[[], bool]] = None,
+        use_numbered_cache: bool = True,
     ) -> Dict[int, GeminiPageResult]:
         from google.genai import types
 
@@ -95,15 +113,15 @@ class GeminiTranscriber(ReviewMixin):
             img = img_or_fn() if callable(img_or_fn) else img_or_fn
             ink_r = compute_page_ink_ratio(img)
             ink_ratios[page_no] = ink_r
-            num_img = num_loader(page_no) if callable(num_loader) else None
+            num_img = num_loader(page_no) if (use_numbered_cache and callable(num_loader)) else None
             use_img = num_img if num_img is not None else img
             contents.append(
                 f"### IMAGE {seq_idx} (page_no={page_no}) ###"
             )
             contents.append(
                 types.Part.from_bytes(
-                    data=_make_labeled_png_bytes(use_img, seq_idx, page_no, total_count=len(batch), vertical_text=(self.orientation == 'vertical'), already_numbered=(num_img is not None), raw_img=img),
-                    mime_type="image/png",
+                    data=_make_labeled_png_bytes(use_img, seq_idx, page_no, total_count=len(batch), vertical_text=(self.orientation == 'vertical'), already_numbered=(num_img is not None), raw_img=img, quality_mode=self.image_quality),
+                    mime_type="image/png" if self.image_quality == "lossless" else "image/jpeg",
                 )
             )
             mapping_desc.append(f"IMAGE {seq_idx} -> page_no={page_no}")
@@ -226,6 +244,7 @@ class GeminiTranscriber(ReviewMixin):
                     temperature=cur_temp,
                     model_override=model_override,
                     cancelled_fn=cancelled_fn,
+                    use_numbered_cache=(split_depth == 0),
                 )
                 consecutive_empty = 0
                 if got and on_partial_done is not None:
@@ -355,3 +374,98 @@ class GeminiTranscriber(ReviewMixin):
         else:
             ex.shutdown(wait=True)
         return all_results, all_failures
+
+    def vote_remove_broken_markup(
+        self,
+        bad_lines: List[str],
+        cancelled_fn: Optional[Callable[[], bool]] = None,
+    ) -> List[bool]:
+        if not bad_lines:
+            return []
+        try:
+            from google.genai import types
+            prompt = (
+                "次の各行には破損したルビ(<r>,<p>)または太字(<b>)タグが残っています。"
+                "各行について、壊れたルビ/タグを完全に削除して親文字・本文のみに戻すべきなら true を、"
+                "そのまま維持すべきなら false を JSON 配列で返してください。"
+                "必ず {\"remove\": [true, ...]} 形式のみで出力してください。\n"
+                + json.dumps(bad_lines, ensure_ascii=False)
+            )
+            cfg = types.GenerateContentConfig(
+                temperature=0.0,
+                max_output_tokens=1024,
+                response_mime_type="application/json",
+            )
+            resp = self.pool.generate(
+                cancelled_fn=cancelled_fn,
+                model=self.model_name,
+                contents=[prompt],
+                config=cfg,
+            )
+            data = _loads_json_relaxed((getattr(resp, "text", None) or "").strip())
+            flags = data.get("remove", []) if isinstance(data, dict) else []
+            if isinstance(flags, list) and len(flags) == len(bad_lines):
+                return [bool(x) for x in flags]
+        except InterruptedError:
+            raise
+        except Exception:
+            pass
+        return [True] * len(bad_lines)
+
+    def _page_result_markup_errors(self, page_result: GeminiPageResult) -> List[Tuple[int, str, List[str]]]:
+        found = []
+        for idx, para in enumerate(page_result.paragraphs):
+            raw = "".join(f"<b>{sp.text}</b>" if sp.is_bold else sp.text for sp in para.spans)
+            if "<" not in raw:
+                continue
+            errs = validate_inline_markup_tags(raw)
+            if errs:
+                found.append((idx, raw, errs))
+        return found
+
+    def verify_and_repair_page_markup(
+        self,
+        page_no: int,
+        page_result: GeminiPageResult,
+        img_or_fn: ImageOrLoader,
+        cancelled_fn: Optional[Callable[[], bool]] = None,
+        log_cb: Optional[Callable[[str], None]] = None,
+    ) -> GeminiPageResult:
+        errs = self._page_result_markup_errors(page_result)
+        if not errs:
+            return page_result
+        if log_cb:
+            log_cb(f"[태그 검증 오류] {page_no}p에서 잘못된 루비/볼드 태그 {len(errs)}건 감지 → 1회 재OCR 실행")
+        try:
+            retry_map = self._call_batch_once(
+                [(page_no, img_or_fn)],
+                temperature=min(1.5, self.temperature + (self.temp_step if self.temp_step > 0 else 0.15)),
+                cancelled_fn=cancelled_fn,
+                use_numbered_cache=False,
+            )
+            retry_res = retry_map.get(page_no)
+            if retry_res is not None:
+                retry_errs = self._page_result_markup_errors(retry_res)
+                if not retry_errs:
+                    if log_cb:
+                        log_cb(f"[태그 재OCR 복구 성공] {page_no}p")
+                    return retry_res
+                page_result = retry_res
+                errs = retry_errs
+        except InterruptedError:
+            raise
+        except Exception:
+            pass
+        if log_cb:
+            log_cb(f"[태그 AI 제거 투표] {page_no}p 잔여 오류 {len(errs)}건")
+        bad_lines = [raw for _, raw, _ in errs]
+        remove_flags = self.vote_remove_broken_markup(bad_lines, cancelled_fn=cancelled_fn)
+        from core.gemini.markup import parse_inline_bold_spans
+        for (p_idx, raw, _), do_remove in zip(errs, remove_flags):
+            if do_remove:
+                cleaned = strip_unbalanced_bold_tags(strip_custom_ruby_to_base(raw))
+            else:
+                cleaned = strip_unbalanced_bold_tags(sanitize_custom_ruby_tags(raw))
+            page_result.paragraphs[p_idx].spans = parse_inline_bold_spans(cleaned, False)
+        return page_result
+

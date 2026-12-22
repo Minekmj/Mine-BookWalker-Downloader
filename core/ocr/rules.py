@@ -1,7 +1,7 @@
 import re
 
 HARD_SENTENCE_ENDINGS = ("。", "！", "？", "」", "』", "】", "）", "!", "?", ".")
-DIALOGUE_STARTS = ("「", "『", "【", "（")
+DIALOGUE_STARTS = ("「", "『", "【", "（", "(", "“", '"', "〈", "《", "〔", "＜", "<")
 
 SCENE_BREAK_PATTERN = re.compile(
     r"^[\s■□◆◇●○◎▲△▼▽★☆＊*※・･\-－―─━┃═＿_=＝~〜～†‡§¶◊◈✦✧♠♥♣♦❖❦❧·•]+$"

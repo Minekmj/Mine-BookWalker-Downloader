@@ -159,6 +159,30 @@ class AdvancedSettingsDialog(QDialog):
         self.trim_group = trim_group
         self.trim_group.setEnabled(settings.get("mode", "novel") != "manga")
         layout.addWidget(trim_group)
+        ocr_quality_group = QGroupBox("OCR 옵션")
+        ocr_quality_vbox = QVBoxLayout(ocr_quality_group)
+        ocr_quality_layout = QHBoxLayout()
+        ocr_quality_layout.addWidget(QLabel("전송 화질"))
+        self.combo_ocr_quality = QComboBox()
+        self.combo_ocr_quality.addItem("최고 화질", "lossless")
+        self.combo_ocr_quality.addItem("고화질", "high")
+        self.combo_ocr_quality.addItem("고속", "fast")
+        ocr_q_idx = self.combo_ocr_quality.findData(settings.get("ocr_image_quality", "lossless"))
+        self.combo_ocr_quality.setCurrentIndex(max(0, ocr_q_idx))
+        ocr_quality_layout.addWidget(self.combo_ocr_quality)
+        ocr_quality_layout.addStretch()
+        ocr_quality_vbox.addLayout(ocr_quality_layout)
+        ocr_tag_row = QHBoxLayout()
+        self.chk_ocr_ruby = QCheckBox("루비 적용")
+        self.chk_ocr_ruby.setChecked(bool(settings.get("ocr_enable_ruby", True)))
+        self.chk_ocr_strong = QCheckBox("굵은 글자 적용")
+        self.chk_ocr_strong.setChecked(bool(settings.get("ocr_enable_strong", True)))
+        self.chk_ocr_strong.hide()
+        ocr_tag_row.addWidget(self.chk_ocr_ruby)
+        ocr_tag_row.addWidget(self.chk_ocr_strong)
+        ocr_tag_row.addStretch()
+        ocr_quality_vbox.addLayout(ocr_tag_row)
+        layout.addWidget(ocr_quality_group)
         backup_group = QGroupBox("작업")
         backup_layout = QVBoxLayout(backup_group)
         self.chk_resume = QCheckBox("기존 OCR 백업에서 이어하기")
@@ -190,6 +214,9 @@ class AdvancedSettingsDialog(QDialog):
             "preview_workers": self.spin_preview_workers.value(),
             "split_only_wide": self.chk_wide_only.isChecked(),
             "illust_sensitivity": self.combo_illust_sensitivity.currentData(),
+            "ocr_image_quality": self.combo_ocr_quality.currentData(),
+            "ocr_enable_ruby": self.chk_ocr_ruby.isChecked(),
+            "ocr_enable_strong": self.chk_ocr_strong.isChecked(),
             "trim_top": self.chk_top.isChecked(),
             "trim_bottom": self.chk_bottom.isChecked(),
             "trim_left": self.chk_left.isChecked(),

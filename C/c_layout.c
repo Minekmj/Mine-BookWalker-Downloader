@@ -29,7 +29,7 @@ static PyObject *py_analyze_page_fast(PyObject *self, PyObject *args) {
     if (orig_h <= 0) orig_h = h;
 
     int max_dim = imax(imax(w, h), imax(orig_w, orig_h));
-    int step = max_dim > 700 ? (max_dim + 449) / 450 : 1;
+    int step = max_dim > 800 ? (max_dim + 799) / 800 : 1;
     if (step < 1) step = 1;
 
     int sw = (w + step - 1) / step;
@@ -39,20 +39,26 @@ static PyObject *py_analyze_page_fast(PyObject *self, PyObject *args) {
 
     size_t total = (size_t)sw * sh;
     unsigned char *mask = (unsigned char *)calloc(total, 1);
-    int stack_colink[768];
-    int *col_ink = sw <= 768 ? stack_colink : (int *)malloc((size_t)sw * sizeof(int));
-    int stack_coldark[768];
-    int *col_dark = sw <= 768 ? stack_coldark : (int *)malloc((size_t)sw * sizeof(int));
-    int stack_rowink[768];
-    int *row_ink = sh <= 768 ? stack_rowink : (int *)malloc((size_t)sh * sizeof(int));
-    int stack_xoff[768];
-    int *x_off = sw <= 768 ? stack_xoff : (int *)malloc((size_t)sw * sizeof(int));
+    int stack_colink[1024];
+    int *col_ink = sw <= 1024 ? stack_colink : (int *)malloc((size_t)sw * sizeof(int));
+    int stack_colcol[1024];
+    int *col_col = sw <= 1024 ? stack_colcol : (int *)malloc((size_t)sw * sizeof(int));
+    int stack_coldark[1024];
+    int *col_dark = sw <= 1024 ? stack_coldark : (int *)malloc((size_t)sw * sizeof(int));
+    int stack_rowink[1024];
+    int *row_ink = sh <= 1024 ? stack_rowink : (int *)malloc((size_t)sh * sizeof(int));
+    int stack_rowcol[1024];
+    int *row_col = sh <= 1024 ? stack_rowcol : (int *)malloc((size_t)sh * sizeof(int));
+    int stack_xoff[1024];
+    int *x_off = sw <= 1024 ? stack_xoff : (int *)malloc((size_t)sw * sizeof(int));
 
-    if (!mask || !col_ink || !col_dark || !row_ink || !x_off) {
+    if (!mask || !col_ink || !col_col || !col_dark || !row_ink || !row_col || !x_off) {
         free(mask);
         if (col_ink != stack_colink) free(col_ink);
+        if (col_col != stack_colcol) free(col_col);
         if (col_dark != stack_coldark) free(col_dark);
         if (row_ink != stack_rowink) free(row_ink);
+        if (row_col != stack_rowcol) free(row_col);
         if (x_off != stack_xoff) free(x_off);
         PyBuffer_Release(&view);
         PyErr_NoMemory();
@@ -60,8 +66,10 @@ static PyObject *py_analyze_page_fast(PyObject *self, PyObject *args) {
     }
 
     memset(col_ink, 0, (size_t)sw * sizeof(int));
+    memset(col_col, 0, (size_t)sw * sizeof(int));
     memset(col_dark, 0, (size_t)sw * sizeof(int));
     memset(row_ink, 0, (size_t)sh * sizeof(int));
+    memset(row_col, 0, (size_t)sh * sizeof(int));
 
     const unsigned char *data = (const unsigned char *)view.buf;
     long long total_samples = (long long)total;
@@ -132,6 +140,10 @@ static PyObject *py_analyze_page_fast(PyObject *self, PyObject *args) {
                     ink_cnt++;
                     col_ink[sx]++;
                     row_ink[sy]++;
+                    if (is_c) {
+                        col_col[sx]++;
+                        row_col[sy]++;
+                    }
                     if (g < 100) col_dark[sx]++;
                 }
                 if (is_c) {
@@ -219,18 +231,24 @@ static PyObject *py_analyze_page_fast(PyObject *self, PyObject *args) {
     int max_narrow_w = imax(3, (int)(s_orig_w * 0.075));
     int in_grp = 0;
     int grp_start = 0;
+    long long grp_ink = 0;
+    long long grp_col = 0;
     for (int sx = 0; sx < sw; ++sx) {
         if (col_ink[sx] >= col_th) {
             if (!in_grp) {
                 in_grp = 1;
                 grp_start = sx;
+                grp_ink = 0;
+                grp_col = 0;
             }
+            grp_ink += col_ink[sx];
+            grp_col += col_col[sx];
         } else if (in_grp) {
-            if (sx - grp_start <= max_narrow_w) text_col_groups++;
+            if (sx - grp_start <= max_narrow_w && grp_col * 100 <= grp_ink * 35) text_col_groups++;
             in_grp = 0;
         }
     }
-    if (in_grp && (sw - grp_start <= max_narrow_w)) {
+    if (in_grp && (sw - grp_start <= max_narrow_w) && grp_col * 100 <= grp_ink * 35) {
         text_col_groups++;
     }
 
@@ -259,18 +277,23 @@ static PyObject *py_analyze_page_fast(PyObject *self, PyObject *args) {
     int max_narrow_h = imax(3, (int)(s_orig_h * 0.075));
     int text_row_groups = 0;
     int r_t_in = 0, r_t_start = 0;
+    long long r_grp_ink = 0, r_grp_col = 0;
     for (int sy = 0; sy < sh; ++sy) {
         if (row_ink[sy] >= row_th) {
             if (!r_t_in) {
                 r_t_in = 1;
                 r_t_start = sy;
+                r_grp_ink = 0;
+                r_grp_col = 0;
             }
+            r_grp_ink += row_ink[sy];
+            r_grp_col += row_col[sy];
         } else if (r_t_in) {
-            if (sy - r_t_start <= max_narrow_h) text_row_groups++;
+            if (sy - r_t_start <= max_narrow_h && r_grp_col * 100 <= r_grp_ink * 35) text_row_groups++;
             r_t_in = 0;
         }
     }
-    if (r_t_in && (sh - r_t_start <= max_narrow_h)) {
+    if (r_t_in && (sh - r_t_start <= max_narrow_h) && r_grp_col * 100 <= r_grp_ink * 35) {
         text_row_groups++;
     }
 
@@ -439,7 +462,7 @@ static PyObject *py_analyze_page_fast(PyObject *self, PyObject *args) {
         } else if (has_substantive_text && !dominant_art_box && color_ratio < 0.12) {
             is_illust = 0;
             reason_code = 0;
-        } else if (has_any_text && !dominant_art_box && !large_drawing_box && max_blob_orig_ratio < 0.10 && color_ratio < 0.10 && !(ink_ratio >= 0.30 && midtone_ratio >= 0.12)) {
+        } else if (has_any_text && !dominant_art_box && !large_drawing_box && max_blob_orig_ratio < 0.10 && color_ratio < th_color && !(ink_ratio >= 0.30 && midtone_ratio >= 0.12)) {
             is_illust = 0;
             reason_code = 0;
         } else if (color_ratio >= th_color_full) {
@@ -447,7 +470,7 @@ static PyObject *py_analyze_page_fast(PyObject *self, PyObject *args) {
             reason_code = 1;
         } else {
             int color_branch = 0;
-            if (color_cnt > 0 && color_ratio >= th_color && (!has_any_text || color_ratio >= 0.10)) {
+            if (color_cnt > 0 && color_ratio >= th_color && (!has_substantive_text || color_ratio >= 0.10)) {
                 for (int sy = 0; sy < sh && !oom; ++sy) {
                     unsigned char *mrow = mask + (size_t)sy * sw;
                     for (int sx = 0; sx < sw; ++sx) {
@@ -533,6 +556,9 @@ static PyObject *py_analyze_page_fast(PyObject *self, PyObject *args) {
                     }
                     if (color_branch) break;
                 }
+                if (!color_branch && !oom && !has_substantive_text && color_ratio >= th_color) {
+                    color_branch = 1;
+                }
             }
             if (!oom) {
                 if (color_branch) {
@@ -557,8 +583,10 @@ static PyObject *py_analyze_page_fast(PyObject *self, PyObject *args) {
 
     if (queue != stack_q) free(queue);
     if (col_ink != stack_colink) free(col_ink);
+    if (col_col != stack_colcol) free(col_col);
     if (col_dark != stack_coldark) free(col_dark);
     if (row_ink != stack_rowink) free(row_ink);
+    if (row_col != stack_rowcol) free(row_col);
     if (x_off != stack_xoff) free(x_off);
     free(mask);
     Py_END_ALLOW_THREADS
@@ -614,7 +642,7 @@ static PyObject *py_find_vertical_split(PyObject *self, PyObject *args) {
     }
 
     const unsigned char *data = (const unsigned char *)view.buf;
-    int step_y = h > 800 ? 3 : 1;
+    int step_y = h > 1600 ? 2 : 1;
     int sample_h = (h + step_y - 1) / step_y;
 
     ColStat stack_cols[1024];
@@ -771,7 +799,7 @@ static PyObject *py_find_vertical_split(PyObject *self, PyObject *args) {
 
     if (!oom && seg_cnt >= 2) {
         int max_dim = imax(w, h);
-        int ds = max_dim > 700 ? (max_dim + 349) / 350 : 1;
+        int ds = max_dim > 800 ? (max_dim + 799) / 800 : 1;
         if (ds < 1) ds = 1;
         int sw = (w + ds - 1) / ds;
         int sh = (h + ds - 1) / ds;

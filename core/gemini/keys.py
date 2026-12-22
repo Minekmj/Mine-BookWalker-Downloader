@@ -47,6 +47,10 @@ def list_gemini_models(api_key: str, use_cache: bool = True) -> List[str]:
             name = name[len("models/"):]
         if "gemini" not in name.lower():
             continue
+        if "image" in name.lower():
+            continue
+        if "omni" in name.lower():
+            continue
         methods = getattr(m, "supported_actions", None) or getattr(m, "supported_generation_methods", None) or []
         if methods and not any("generateContent" in str(act) for act in methods):
             continue

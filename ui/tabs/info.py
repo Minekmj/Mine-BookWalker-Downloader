@@ -2,8 +2,25 @@ from PySide6.QtCore import QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QGroupBox, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
 
-version = "v0.3.3"
+version = "v0.4.0"
 update = """
+__v0.4.0__
+변경
+    * 인식 최적화
+    * 삽화 최적화
+    * 다운로더 최적화
+    * 제미나이 목록에서 쓸데없는 모델 제거
+    * 캐싱 방식 변경
+    * 다운로더 해상도 옵션 제거
+
+추가
+    * 루비 태그 인식 설정 추가 (기본값 on)
+        * 이미지 to EPUB 설정 > 분할/이미지 > OCR 옵션 > 루비 적용
+    * 전송 화질(제미나이에게 보내는 화질) 옵션 추가
+        * 이미지 to EPUB 설정 > 분할/이미지 > OCR 옵션 > 전송 화질
+    * 제미나이 추론 설정 옵션 추가
+        * 이미지 to EPUB 설정 > Gemini > 설정 > 추론 능력
+
 __v0.3.3__
 변경
     * 문단 병합 로직 관련 문제 해결

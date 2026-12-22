@@ -36,6 +36,7 @@ class ProcessOptions:
     gemini_rpm: int = 10
     gemini_batch_size: int = 4
     gemini_max_concurrent: int = 4
+    gemini_thinking_level: str = "HIGH"
     gemini_temperature: float = 0.0
     gemini_temp_step: float = 0.0
     gemini_max_retries: int = 3
@@ -59,6 +60,9 @@ class ProcessOptions:
     gemini_illust_toc_batch_size: int = 5
     gemini_missing_toc_batch_size: int = 8
     extra_prompts: Optional[Dict[str, str]] = None
+    ocr_image_quality: str = "lossless"
+    ocr_enable_ruby: bool = True
+    ocr_enable_strong: bool = True
     ocr_language: str = "ja"
     ocr_orientation: str = "vertical"
     illust_sensitivity: str = "normal"
@@ -76,6 +80,7 @@ class ProcessOptions:
     illust_side_crops: Optional[Dict[str, list]] = None
     illust_no_merge: Optional[Dict[str, bool]] = None
     no_auto_separate: Optional[Dict[str, bool]] = None
+    force_spread_merge: Optional[Dict[str, bool]] = None
 
 
 @dataclass

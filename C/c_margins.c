@@ -95,8 +95,8 @@ static PyObject *py_find_trim_bounds(PyObject *self, PyObject *args) {
         return Py_BuildValue("(iiii)", 0, 0, w, h);
     }
 
-    int step_y = h > 1000 ? 2 : 1;
-    int step_x = w > 1000 ? 2 : 1;
+    int step_y = 1;
+    int step_x = 1;
     int nx = (w + step_x - 1) / step_x;
     int ny = (h + step_y - 1) / step_y;
     int min_row_noise = (int)(((double)w / (double)step_x) * noise);

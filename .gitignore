@@ -10,4 +10,5 @@ dist/
 .venv/
 
 settings.json
+web_crop_settings.json
 *.spec

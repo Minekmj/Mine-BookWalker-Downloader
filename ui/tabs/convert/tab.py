@@ -39,6 +39,7 @@ class ConvertTab(LayoutMixin, PreviewMixin, SettingsMixin, RunMixin, QWidget):
         self._side_crop_pending = (0.0, 0.0)
         self._illust_no_merge = dict(self.adv.get("illust_no_merge", {}) or {})
         self._no_auto_separate = dict(self.adv.get("no_auto_separate", {}) or {})
+        self._force_spread_merge = dict(self.adv.get("force_spread_merge", {}) or {})
         saved_crop = self.adv.get("cover_crop_rect")
         self._cover_crop_rect = tuple(saved_crop) if saved_crop and len(saved_crop) == 4 else None
 
