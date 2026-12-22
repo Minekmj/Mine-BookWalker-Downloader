@@ -491,6 +491,19 @@ static PyObject *py_should_skip_trim_hollow_rect(PyObject *self, PyObject *args)
     }
 
     const unsigned char *data = (const unsigned char *)view.buf;
+    int top_h = (int)llround((double)h * 0.05);
+    if (top_h < 1) top_h = 1;
+    if (top_h > h) top_h = h;
+    for (int y = 0; y < top_h; ++y) {
+        const unsigned char *row = data + (size_t)y * (size_t)w * 3;
+        for (int x = 0; x < w; ++x) {
+            if (!is_white_pixel(row + (size_t)x * 3, th)) {
+                PyBuffer_Release(&view);
+                Py_RETURN_FALSE;
+            }
+        }
+    }
+
     int skip = 0;
 
     Py_BEGIN_ALLOW_THREADS

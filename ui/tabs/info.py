@@ -2,8 +2,15 @@ from PySide6.QtCore import QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QGroupBox, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
 
-version = "v0.4.0"
+version = "v0.4.1"
 update = """
+__v0.4.1__
+변경
+    * 일부 표지 인식 문제 해결
+    * 일부 여백 인식 문제 해결
+    * 폴더 열기 스레드 종료 문제 해결
+    * 다운로더가 시간을 지키지 않는 문제 해결
+
 __v0.4.0__
 변경
     * 인식 최적화

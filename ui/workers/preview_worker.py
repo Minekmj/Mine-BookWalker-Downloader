@@ -278,17 +278,7 @@ def _compose_split_parts_preview(rendered_items: List[Tuple[int, SplitPart, Imag
             return None, []
         return im0, [(0, 0, im0.width, im0.height, idx0)]
 
-    ill_pos = next((i for i, (_, p, _) in enumerate(rendered_items) if p.is_illustration), None)
-    if ill_pos is not None:
-        sc_lefts = [item for item in rendered_items if item[1].split_note == "삽화 좌측 본문 분리"]
-        sc_rights = [item for item in rendered_items if item[1].split_note == "삽화 우측 본문 분리"]
-        mids = [rendered_items[ill_pos]]
-        used = set(id(x) for x in sc_lefts + sc_rights + mids)
-        auto_rights = [item for idx_i, item in enumerate(rendered_items) if id(item) not in used and idx_i < ill_pos]
-        auto_lefts = [item for idx_i, item in enumerate(rendered_items) if id(item) not in used and idx_i > ill_pos]
-        ordered = auto_lefts + sc_lefts + mids + sc_rights + auto_rights
-    else:
-        ordered = list(reversed(rendered_items))
+    ordered = list(reversed(rendered_items))
 
     valid_items = [(s_idx, im.convert("RGB")) for s_idx, _, im in ordered if im is not None]
     if not valid_items:

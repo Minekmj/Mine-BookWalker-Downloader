@@ -23,7 +23,7 @@ from core.vision.image_utils import (
 from core.vision.mode_detector import detect_folder_mode
 
 TARGET_COVER_RATIO = 0.70
-CACHE_VERSION = 7
+CACHE_VERSION = 11
 
 Box = Tuple[int, int, int, int]
 
@@ -222,14 +222,18 @@ def _score_cover_candidate(
     side_pen = _side_text_page_penalty(arr)
 
     score = ratio_err + edge_pen + side_pen - 0.18 * non_white - 0.28 * color_ratio
-    if "artbox" in source_tag:
-        score -= 0.18
-    elif "spread_right" in source_tag:
-        score -= 0.12
-    elif "spread_left" in source_tag:
-        score += 0.05
-    elif "_right" in source_tag or "_left" in source_tag:
-        score += 0.08
+    if "spread_right" in source_tag:
+        score -= 0.55
+    elif "vsplit" in source_tag:
+        score -= 0.58
+    elif "artbox" in source_tag:
+        score -= 0.56
+    elif "centered_cover" in source_tag:
+        score -= 0.50
+    elif "spread_left" in source_tag or "_left" in source_tag:
+        score += 0.35
+    elif "_right" in source_tag:
+        score -= 0.25
     if "strip" in source_tag or "trim" in source_tag or "bounds" in source_tag:
         score -= 0.015
 
@@ -289,9 +293,6 @@ def _generate_cover_candidates(
             )
 
             art_box = _find_color_cover_x_box(base)
-            if art_box is not None:
-                split_variants.append((f"{tag}_artbox", _sub_box(pbox, art_box), base.crop(art_box)))
-
             if is_centered_margin_cover:
                 c_box = (lx, max(t_lr[1], s_lr[1]), rx, min(t_lr[3], s_lr[3]))
                 if c_box[3] - c_box[1] >= 60:
@@ -300,34 +301,53 @@ def _generate_cover_candidates(
                     split_variants.append((f"{tag}_whole", pbox, base))
             elif has_gutter and not is_blank_image(r_img):
                 split_variants.append((f"{tag}_spread_right", _sub_box(pbox, r_local), r_img))
-                split_variants.append((f"{tag}_left", _sub_box(pbox, l_local), l_img))
-            else:
-                split_variants.append((f"{tag}_whole", pbox, base))
+            elif bw >= bh * 1.20 and not is_blank_image(r_img):
                 split_variants.append((f"{tag}_spread_right", _sub_box(pbox, r_local), r_img))
-                split_variants.append((f"{tag}_left", _sub_box(pbox, l_local), l_img))
+                if art_box is not None:
+                    ax1, _, ax2, _ = art_box
+                    art_w = ax2 - ax1
+                    if art_w <= bw * 0.85 and (ax1 >= bw * 0.05 or (bw - ax2) >= bw * 0.05) and ax2 >= mid:
+                        split_variants.append((f"{tag}_artbox", _sub_box(pbox, art_box), base.crop(art_box)))
+                separated = fast_find_vertical_split(base, read_direction="RTL")
+                if separated is not None:
+                    ill_box, _ = separated
+                    if ill_box[2] - ill_box[0] >= 60 and ill_box[2] >= mid:
+                        v_local = (ill_box[0], 0, ill_box[2], bh)
+                        split_variants.append((f"{tag}_vsplit", _sub_box(pbox, v_local), base.crop(v_local)))
+            else:
+                has_split_cand = False
+                if art_box is not None:
+                    ax1, _, ax2, _ = art_box
+                    art_w = ax2 - ax1
+                    if art_w <= bw * 0.90 and (ax1 >= bw * 0.05 or (bw - ax2) >= bw * 0.05):
+                        split_variants.append((f"{tag}_artbox", _sub_box(pbox, art_box), base.crop(art_box)))
+                        has_split_cand = True
+                separated = fast_find_vertical_split(base, read_direction="RTL")
+                if separated is not None:
+                    ill_box, _ = separated
+                    if ill_box[2] - ill_box[0] >= 60:
+                        v_local = (ill_box[0], 0, ill_box[2], bh)
+                        split_variants.append((f"{tag}_vsplit", _sub_box(pbox, v_local), base.crop(v_local)))
+                        has_split_cand = True
+                if not is_blank_image(r_img):
+                    split_variants.append((f"{tag}_spread_right", _sub_box(pbox, r_local), r_img))
+                    has_split_cand = True
+                elif not is_blank_image(l_img):
+                    split_variants.append((f"{tag}_left", _sub_box(pbox, l_local), l_img))
+                    has_split_cand = True
 
-                if not has_gutter:
-                    c_local = (bw // 4, 0, (3 * bw) // 4, bh)
-                    if c_local[2] - c_local[0] >= 60:
-                        split_variants.append((f"{tag}_center", _sub_box(pbox, c_local), base.crop(c_local)))
+                if not has_split_cand:
+                    split_variants.append((f"{tag}_whole", pbox, base))
 
-                    if cover_crop_rect and len(cover_crop_rect) == 4:
-                        rx, ry, rw, rh = [float(v) for v in cover_crop_rect]
-                        rc_local = _clamp_box(
-                            (int(round(rx * bw)), int(round(ry * bh)), int(round((rx + rw) * bw)), int(round((ry + rh) * bh))),
-                            bw,
-                            bh,
-                        )
-                        if rc_local != (0, 0, bw, bh) and rc_local[2] - rc_local[0] >= 60:
-                            split_variants.append((f"{tag}_rect", _sub_box(pbox, rc_local), base.crop(rc_local)))
-
-                if mode == "novel" and not has_gutter:
-                    separated = fast_find_vertical_split(base, read_direction="RTL")
-                    if separated is not None:
-                        ill_box, _ = separated
-                        if ill_box[2] - ill_box[0] >= 60:
-                            v_local = (ill_box[0], 0, ill_box[2], bh)
-                            split_variants.append((f"{tag}_vsplit", _sub_box(pbox, v_local), base.crop(v_local)))
+                if cover_crop_rect and len(cover_crop_rect) == 4:
+                    rx, ry, rw, rh = [float(v) for v in cover_crop_rect]
+                    rc_local = _clamp_box(
+                        (int(round(rx * bw)), int(round(ry * bh)), int(round((rx + rw) * bw)), int(round((ry + rh) * bh))),
+                        bw,
+                        bh,
+                    )
+                    if rc_local != (0, 0, bw, bh) and rc_local[2] - rc_local[0] >= 60:
+                        split_variants.append((f"{tag}_rect", _sub_box(pbox, rc_local), base.crop(rc_local)))
         else:
             split_variants.append((f"{tag}_whole", pbox, base))
 
@@ -372,6 +392,47 @@ def _generate_cover_candidates(
     return candidates
 
 
+def _measure_trimmed_cover(img: Image.Image) -> Tuple[Image.Image, Box, float, float, bool]:
+    w, h = img.size
+    orig_area = max(1, w * h)
+    if w < 20 or h < 20 or is_blank_image(img):
+        return img, (0, 0, w, h), 1.0, 1.0, True
+
+    cur_box: Box = (0, 0, w, h)
+    cur_img = img
+
+    ubox = _strip_outer_uniform_bars_box(cur_img, max_ratio=0.42)
+    if ubox != (0, 0, cur_img.width, cur_img.height):
+        cur_box = _sub_box(cur_box, ubox)
+        cur_img = cur_img.crop(ubox)
+
+    tbox = fast_trim_bounds(cur_img, white_threshold=238, noise_ratio=0.002, padding=0)
+    if tbox != (0, 0, cur_img.width, cur_img.height):
+        cur_box = _sub_box(cur_box, tbox)
+        cur_img = cur_img.crop(tbox)
+
+    ibox = fast_detect_illustration_bounds(cur_img, padding_ratio=0.002)
+    if ibox != (0, 0, cur_img.width, cur_img.height):
+        cur_box = _sub_box(cur_box, ibox)
+        cur_img = cur_img.crop(ibox)
+
+    ubox2 = _strip_outer_uniform_bars_box(cur_img, max_ratio=0.42)
+    if ubox2 != (0, 0, cur_img.width, cur_img.height):
+        cur_box = _sub_box(cur_box, ubox2)
+        cur_img = cur_img.crop(ubox2)
+
+    cur_box = _clamp_box(cur_box, w, h)
+    kept_area = max(1, cur_img.width * cur_img.height)
+    margin_ratio = max(0.0, min(1.0, 1.0 - (kept_area / float(orig_area))))
+
+    thumb = cur_img.copy()
+    thumb.thumbnail((140, 200), Image.Resampling.BILINEAR)
+    arr = np.asarray(thumb, dtype=np.uint8)
+    white_ratio = float(np.mean(np.min(arr, axis=2) >= 235)) if arr.size else 1.0
+    blank = is_blank_image(cur_img) or white_ratio >= 0.96
+    return cur_img, cur_box, margin_ratio, white_ratio, blank
+
+
 def extract_optimal_cover_with_meta(
     img: Image.Image,
     mode: str = "novel",
@@ -382,34 +443,77 @@ def extract_optimal_cover_with_meta(
         work.thumbnail((1400, 1400), Image.Resampling.LANCZOS)
 
     W, H = work.size
-    orig_area = max(1, W * H)
-    best_score: Optional[float] = None
-    best_img: Optional[Image.Image] = None
-    best_box: Box = (0, 0, W, H)
-    best_tag: str = "raw"
-
-    for tag, box, cand in _generate_cover_candidates(work, mode=mode, adv=adv):
-        score = _score_cover_candidate(cand, orig_area=orig_area, source_tag=tag)
-        if score is None:
-            continue
-        if best_score is None or score < best_score:
-            best_score = score
-            best_img = cand
-            best_box = box
-            best_tag = tag
-
-    if best_img is None:
+    if W <= 0 or H <= 0:
         return work, [0.0, 0.0, 1.0, 1.0], "raw"
 
-    x1, y1, x2, y2 = best_box
-    norm_rect = [
-        round(x1 / float(W), 6),
-        round(y1 / float(H), 6),
-        round((x2 - x1) / float(W), 6),
-        round((y2 - y1) / float(H), 6),
-    ]
-    return best_img, norm_rect, best_tag
+    def _to_meta(best_img: Image.Image, best_box: Box, best_tag: str) -> Tuple[Image.Image, List[float], str]:
+        x1, y1, x2, y2 = _clamp_box(best_box, W, H)
+        norm_rect = [
+            round(x1 / float(W), 6),
+            round(y1 / float(H), 6),
+            round((x2 - x1) / float(W), 6),
+            round((y2 - y1) / float(H), 6),
+        ]
+        return best_img, norm_rect, best_tag
 
+    if W > H * 0.95 and W >= 120:
+        base = work
+        base_offset_y = 0
+        y_cut = fast_detect_header_cut(work, 5.0)
+        if y_cut > 0 and H - y_cut >= 60:
+            base = work.crop((0, y_cut, W, H))
+            base_offset_y = y_cut
+
+        bw, bh = base.size
+        w_img, w_box_local, w_margin, w_white, w_blank = _measure_trimmed_cover(base)
+        w_box = _sub_box((0, base_offset_y, bw, base_offset_y + bh), w_box_local)
+        w_ratio = w_img.width / float(max(1, w_img.height))
+
+        if not w_blank and 0.50 <= w_ratio <= 0.95:
+            return _to_meta(w_img, w_box, "whole_trimmed")
+
+        mid = bw // 2
+        r_local: Box = (mid, 0, bw, bh)
+        l_local: Box = (0, 0, mid, bh)
+        r_raw = base.crop(r_local)
+        l_raw = base.crop(l_local)
+
+        r_img, r_box_local, r_margin, r_white, r_blank = _measure_trimmed_cover(r_raw)
+        l_img, l_box_local, l_margin, l_white, l_blank = _measure_trimmed_cover(l_raw)
+
+        r_box = _sub_box((mid, base_offset_y, bw, base_offset_y + bh), r_box_local)
+        l_box = _sub_box((0, base_offset_y, mid, base_offset_y + bh), l_box_local)
+
+        r_eff = 1.0 if r_blank else max(r_margin, r_white * 0.85)
+        l_eff = 1.0 if l_blank else max(l_margin, l_white * 0.85)
+
+        if r_blank and not l_blank:
+            chosen_side = "left"
+        elif l_blank and not r_blank:
+            chosen_side = "right"
+        elif l_eff * 2.0 <= r_eff:
+            chosen_side = "left"
+        else:
+            chosen_side = "right"
+
+        chosen_img = l_img if chosen_side == "left" else r_img
+        chosen_ratio = chosen_img.width / float(max(1, chosen_img.height))
+        is_ambiguous = (
+            (r_blank and l_blank)
+            or chosen_ratio < 0.52
+            or (abs(r_eff - l_eff) <= 0.10 and max(r_eff, l_eff) >= 0.25)
+        )
+        if is_ambiguous and not w_blank and w_ratio <= 1.05:
+            return _to_meta(w_img, w_box, "whole_trimmed")
+
+        if chosen_side == "left":
+            return _to_meta(l_img, l_box, "spread_left")
+        return _to_meta(r_img, r_box, "spread_right")
+
+    w_img, w_box, _, _, w_blank = _measure_trimmed_cover(work)
+    if not w_blank:
+        return _to_meta(w_img, w_box, "raw_trimmed")
+    return work, [0.0, 0.0, 1.0, 1.0], "raw"
 
 def extract_optimal_cover_from_image(
     img: Image.Image,
