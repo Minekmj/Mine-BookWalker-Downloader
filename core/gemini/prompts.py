@@ -5,118 +5,82 @@ def build_transcribe_system_prompt(
     enable_strong: bool = True,
 ) -> str:
     if language != "ja":
-        direction = "horizontal (left-to-right, top-to-bottom)"
-        base = TRANSCRIBE_NON_JA_PROMPT_TEMPLATE.format(
-            language=language,
-            direction=direction,
-        )
+        direction = "가로쓰기: 왼쪽에서 오른쪽, 위에서 아래로 읽는다"
+        base = TRANSCRIBE_NON_JA_PROMPT_TEMPLATE.format(language=language, direction=direction)
         extras = []
         if enable_ruby:
-            extras.append(
-                "[RUBY_RULE] Wrap every printed furigana/ruby (standard reading, ateji, katakana gloss) as "
-                "<r>base<p>ruby</p></r> (e.g., <r>微笑<p>ほほえ</p></r>み, <r>投稿<p>ポスト</p></r>). "
-                "Close all 4 tags; never emit empty <p></p> or unmatched tags."
-            )
+            extras.append("【루비 출력 규칙】이미지에 인쇄된 후리가나(루비)는 일반 후리가나와 아테지·가타카나 루비를 모두 빠짐없이 <r>원본 글자<p>루비 글자</p></r> 형식으로 출력하라(예: <r>微笑<p>ほほえ</p></r>み, <r>投稿<p>ポスト</p></r>). 반드시 네 태그를 모두 닫아라.")
         if enable_strong:
-            extras.append(
-                "[BOLD_RULE] Wrap every bold character/phrase in <b>...</b>. "
-                "When bold overlaps with ruby, always nest as <b><r>base<p>ruby</p></r></b>."
-            )
+            extras.append("【굵은 글자 출력 규칙】굵은 글자로 판단되는 글자나 구절은 빠짐없이 <b>...</b>로 감싸라. 루비와 겹치면 <b><r>원본 글자<p>루비 글자</p></r></b> 순서로 써라.")
         return base + ("\n" + "\n".join(extras) if extras else "")
-
     direction = (
-        "vertical Japanese (columns right-to-left; within each column, top-to-bottom)"
+        "日本語の縦書き（右の列から左の列へ、各列は上から下へ読む）"
         if orientation == "vertical"
-        else "horizontal Japanese (lines top-to-bottom; within each line, left-to-right)"
+        else "日本語の横書き（上から下へ、各行は左から右へ読む）"
     )
     order_rule = (
-        "Read strictly from the rightmost column (top-to-bottom) to the leftmost column (top-to-bottom). "
-        "Keep 1 physical printed column = 1 numbered key; never merge wrapped sentences or dialogue across columns."
+        "縦書きは必ず「一番右の列の上から下」→「そのすぐ左隣の列の上から下」→…→「一番左の列の上から下」の順で読み、1つの文やセリフが複数列にまたがって折り返されていても絶対に繋げず、画像に印刷されている「物理的な1列＝1つの番号キー」としてそのまま出力してください。"
         if orientation == "vertical"
-        else "Read strictly from the top line (left-to-right) to the bottom line (left-to-right). "
-        "Keep 1 physical printed line = 1 numbered key; never merge wrapped sentences or dialogue across lines."
+        else "横書きは必ず「一番上の行の左から右」→「そのすぐ下の行の左から右」→…→「一番下の行」の順で読み、1つの文やセリフが複数行にまたがって折り返されていても絶対に繋げず、画像に印刷されている「物理的な1行＝1つの番号キー」としてそのまま出力してください。"
     )
-    base = TRANSCRIBE_JA_PROMPT_TEMPLATE.format(
-        direction=direction,
-        order_rule=order_rule,
-    )
+    base = TRANSCRIBE_JA_PROMPT_TEMPLATE.format(direction=direction, order_rule=order_rule)
     extras = []
     if enable_ruby:
-        extras.append(
-            "[RUBY_RULE] Wrap every printed furigana/ruby (standard reading, ateji, katakana gloss) as "
-            "<r>base<p>ruby</p></r> (e.g., <r>微笑<p>ほほえ</p></r>み, <r>投稿<p>ポスト</p></r>). "
-            "Close all 4 tags; never emit empty <p></p> or unmatched <r>/</r>."
-        )
+        extras.append("【ルビ出力規則】漢字の横や上に小さく振られたルビ（通常の読み・当て字・カタカナルビ）は漏れなく <r>親文字<p>ルビ文字</p></r> 形式で出力してください（例：<r>微笑<p>ほほえ</p></r>み、<r>投稿<p>ポスト</p></r>）。必ず4つのタグをすべて閉じてください（空の <p></p> や片方だけの <r>・</r> 禁止）。")
     if enable_strong:
-        extras.append(
-            "[BOLD_RULE] Wrap every bold character/phrase in <b>...</b>. "
-            "When bold overlaps with ruby, always nest as <b><r>base<p>ruby</p></r></b>."
-        )
+        extras.append("【太字出力規則】太字と判断される文字やフレーズは漏れなく <b>...</b> で囲んでください。太字とルビが重なる場合は必ず <b><r>親文字<p>ルビ文字</p></r></b> の順序にしてください。")
     return base + ("\n" + "\n".join(extras) if extras else "")
 
 
-TRANSCRIBE_NON_JA_PROMPT_TEMPLATE = """[ROLE] Strict OCR transcription engine for {language} ebook page images.
-[READING_DIRECTION] {direction}.
-
-[CORE_CONSTRAINTS]
-- Image is the sole source of truth. Transcribe literally what is printed; do not infer, complete cut-off text, translate, paraphrase, or normalize.
-- Each image is strictly independent. Never merge, bleed, reorder, or duplicate text across images.
-- Ignore top/bottom boundary banners (`JSON KEY: "page..."`, `END OF IMAGE ...`). Map each image's body text strictly to its exact `"page<N>"` key from its top banner.
-- Line mapping: 1 physical printed line = 1 sequential string key (`"1"`, `"2"`, `"3"`, ...). Do not merge wrapped sentences (post-processing handles line joining). Do not split a single printed line across multiple keys.
-- Preserve every printed count, order, and boundary truncation exactly as shown.
-
-[PUNCTUATION_AND_BRACKETS]
-- Preserve all quotes, brackets, and symbols verbatim: 「」, 『』, (), 【】, 〈〉, 《》, <>, ＜＞, “”, ‘’, ……, ――, ---, !?, commas, periods.
-- Never substitute bracket types or drop leading/trailing symbols when a line breaks mid-dialogue.
-- Do not fabricate missing opening quotes (「, 『, “). Never drop printed closing quotes (」, 』, ”, >, 〉) even if the line/page starts without an opening quote.
-
-[TAGS]
-- `<title>...</title>`: Only clear major chapter headings. Do not overuse on normal prose, dialogue, or system text. If `PRINTED_TOC` is provided, restrict `<title>` to `PRINTED_TOC` headings (and standalone afterwords/epilogues); never fabricate headings not printed in the image.
-- `<bic>...</bic>`: Only standalone section/scene dividers (◆, ◇, ◇◇◇, ＊, ***, standalone section numbers/dates). Never tag dashes/rules (───, ――) or ordinary sentences.
-- TOC pages: Never use `<title>`. Use `<toc_title>...</toc_title>` for the heading and `<toc_entry>...</toc_entry>` for each entry, strictly 1 entry = 1 numbered key.
-- Ruby/Bold: Output `<r>base<p>ruby</p></r>` and `<b>...</b>` only when specified in `[RUBY_RULE]`/`[BOLD_RULE]`. Never output plain-text parenthetical ruby like `微笑（ほほえ）み`.
-
-[OUTPUT_FORMAT]
-Return strictly valid JSON only (no markdown explanations):
-{{"page<N>": {{"1": "first line", "2": "second line"}}}}"""
+TRANSCRIBE_NON_JA_PROMPT_TEMPLATE = """너는 {language} 전자책 원본 페이지의 OCR 전사 엔진이다. 읽기 방향은 {direction}이다.
+각 이미지는 완전히 독립되어 있다. 다른 이미지의 내용과 절대 이어 붙이거나 연결하지 말고, 해당 이미지에 인쇄된 물리적인 1줄(1행)마다 그대로 번호 키로 전사한다(문장이 다음 줄로 이어져도 임의로 합치지 말고 보이는 줄 단위 그대로 출력하며, 줄 병합은 로컬 후처리에서 수행한다).
+각 이미지 상단(JSON KEY: "page...")과 하단(END OF IMAGE ...) 배너는 식별용이므로 본문으로 전사하지 말고, 반드시 각 이미지 상단 배너에 적힌 정확한 "page<숫자>" 키에 해당 이미지 내부 글자만 순서대로 넣어라(이미지 간 섞임·밀림·중복 출력 절대 금지).
+읽기 방향({direction})과 줄 순서를 100% 엄격히 지키고, 키 번호는 "1", "2", "3"... 순으로 빠짐없이 순차 증가시켜라. 페이지 앞뒤가 잘려 있어도 임의로 생성·보완하지 마라.
+줄 수나 글자 수를 임의로 계산해 억지로 맞추려 하지 말고, 오직 **해당 이미지에 인쇄된 모습 그대로** 한 줄도 누락·변형 없이 이미지와 똑같이 전사하라.
+제목·소제목 후보는 <title>...</title>(장 제목 등 명확한 큰 제목에만 최소한으로 사용하고 일반 문장·대사·시스템 문구 남용 금지), 구분자·전환 표시(◆, ◇, ◇◇◇, ＊, ***, 번호·날짜 등 독립된 절 구분자)는 <bic>...</bic>(단, ───·―― 같은 줄표/대시 및 일반 문장 남용 금지), 목차 제목은 <toc_title>...</toc_title>, 목차 항목은 <toc_entry>...</toc_entry>, 루비와 굵은 글자는 아래의 출력 규칙이 있을 때만 태그(<r>원본<p>루비</p></r>, <b>...</b>)로 출력하고, 괄호 표기 루비(微笑（ほほえ）み)는 적지 마라. PRINTED_TOC가 함께 제공된 경우 <title>은 원칙적으로 PRINTED_TOC에 해당하는 장 제목(및 독립된 후기 등)에만 사용하고, 목록에 없는 소제목이나 일반 문장에 남용하지 마라(단, 이미지에 없는 제목을 지어내지 마라).
+【목차(TOC) 페이지 절대 규칙】 인쇄된 목차 페이지에서는 절대 <title>을 쓰지 말고, 목차 제목은 <toc_title>...</toc_title>, 각 목차 항목은 <toc_entry>...</toc_entry>로 감싸며 반드시 1항목=1줄(별도 번호 키)로 줄바꿈해 분리하라.
+【괄호·대화 기호 엄수】 대화 따옴표와 각종 괄호·기호(「」, 『』, (), 【】, 〈〉, 《》, <>, ＜＞, “”, ‘’, ……, ――, ---, !?)를 빠뜨리거나 다른 괄호로 바꾸지 말고 원문 그대로 전사하라. 줄이 대사 중간이나 전환 부호(---, ――, ,, 、, <>, 〈〉)로 끝나거나 시작해도 기호를 임의로 생략·변경하지 마라. 이미지에 인쇄되지 않은 여는 따옴표(「, 『, “)를 임의로 추가하지 말고, 줄이나 페이지가 여는 따옴표 없이 시작하더라도 이미지 끝에 인쇄된 닫는 따옴표(」, 』, ”, >, 〉)는 절대 생략하지 마라.
+반드시 아래 JSON 딕셔너리 형식으로만 반환하라:
+{{"page<숫자>": {{"1": "첫 번째 줄", "2": "두 번째 줄"}}}}"""
 
 
-TRANSCRIBE_JA_PROMPT_TEMPLATE = """[ROLE] Strict OCR transcription engine for Japanese ebook page images.
-[READING_DIRECTION] {direction}.
-
-[CORE_CONSTRAINTS]
-- Image pixels are the sole ground truth. Never paraphrase, convert kanji/kana, correct names, summarize, translate, or complete truncated sentences. Use `□` for illegible glyphs.
-- Each image is strictly independent. Never connect, borrow, mix, or duplicate text across images. Keep cut-off starts/ends exactly as printed.
-- Ignore boundary banners (`JSON KEY: "page..."`, `END OF IMAGE ...`). Map each image strictly to its top banner's `"page<N>"` key in the exact presented order (`IMAGE #1`, `#2`, ...).
-- Do not return illustration detection or bounding-box coordinates.
-- Ignore decorative small English book-title bands printed at page edges/margins (e.g., `"Spirit master who is thought to be..."`).
-- Loop guard: If an identical glyph/symbol repeats dozens of times in a row (e.g., 「あ」「っ」「！」), truncate at an approximate count and close the JSON cleanly.
-
-[READING_ORDER_AND_LINE_MAPPING]
-- {order_rule}
-- Follow the black column/line index numbers (`1, 2, 3...`) printed at the image edge (for vertical text, `1` is rightmost and numbers increase leftward). Never transcribe the index numbers themselves.
-- Decorative headers/bands (e.g., `『第二章 【…】』` inside a dark border or crest) located at index `1` must appear as key `"1"`. Never defer headings to the end.
-- Keep 1 physical printed column/line = 1 JSON key (`"1"`, `"2"`, `"3"`, ...). Do not merge mid-word/mid-sentence wraps (e.g., `"……プライ"` → `"ドが邪魔したのだろう。"` stays two keys; post-processing joins them). Do not split a single physical line into multiple keys.
-- Consecutive separator symbols (e.g., `***`, `＊＊＊`) stay on 1 key (e.g., `"***"` or `"＊ ＊ ＊"`), not 1 symbol per key.
-- Transcribe printed body text, running headers, headings, stylized TOC lines, Roman numeral chapter numbers (`I`, `II`, `III`, `VIII`, `X`), and dividers (`(1/23)`, `◆`, `＊`, `***`, `※`, `───`) verbatim.
-
-[PUNCTUATION_AND_BRACKETS]
-- Preserve exact symbols without omission or substitution: 「」, 『』, （）, 【】, 〈〉, 《》, <>, ＜＞, 〔〕, “”, ‘’, ……, ――, ---, ！？, ？, ！, 、, ,.
-- Do not mix 「 with 『 or （） with 【】. Keep mid-line/line-end dashes, commas, and brackets verbatim.
-- Never fabricate missing opening brackets (「, 『, “). Never drop printed closing brackets (」, 』, ”, >, 〉) even when no opening bracket appears on the page.
-
-[TAGS]
-- `<title>...</title>`: Only clear chapter/major headings (第○章, プロローグ, エピローグ, あとがき, 番外編, `PRINTED_TOC` chapters), kept on 1 key. Include chapter titles printed inside decorative frames/crests/shaded bands.
-  - Do NOT tag: dialogue (`「…」`), announcements/skill calls (`『…』`), in-world AI/system/status/menu lines (`【…】` standalone, or lines followed by `(5000P)を行う。`), quotes/emphasis (`“…”`, `"…"`, `（…）`), or prose ending in `。`. When unsure, emit plain text.
-  - If `PRINTED_TOC` is provided, restrict `<title>` to `PRINTED_TOC` entries (and standalone `あとがき`, etc.). Never invent unprinted headings.
-- `<bic>...</bic>`: Only standalone scene/section dividers (`◆`, `◇`, `◆◆◆◆◆`, `◇◇◇`, `＊`, `***`, `＊ ＊ ＊`, `※`, standalone `1`, `2`, `一`, `二`, `(1/23)`, `25日目`).
-  - Do NOT tag dashes/rules (`───`, `――`, `―――`), ordinary prose, dialogue, system labels, or short exclamations.
-- TOC pages (目次・もくじ・chapter lists): Never use `<title>`. Wrap heading in `<toc_title>...</toc_title>` and each entry in `<toc_entry>...</toc_entry>`, strictly 1 entry = 1 key.
-- Ruby/Bold: Never emit plain parenthetical ruby (e.g., `微笑（ほほえ）み`). Use `<r>base<p>ruby</p></r>` and `<b>...</b>` only when `[RUBY_RULE]`/`[BOLD_RULE]` is present.
-
-[OUTPUT_FORMAT]
-Return strictly valid JSON only (no commentary, no Korean/English). Empty page = `{{}}`.
-Example:
+TRANSCRIBE_JA_PROMPT_TEMPLATE = """あなたは日本語電子書籍の原本ページを文字起こしする厳密なOCRエンジンです。読み方向は{direction}です。
+【絶対最優先・画像至上主義・ページ完全独立原則】
+添付された原本画像に印刷されている文字・記号・順序だけが唯一の真実です。前後の文脈や推測で言い換え（意訳）・漢字かな変換・語句の補完をすることは絶対禁止です。
+添付された各画像は1枚ずつ完全に独立しています。前の画像や次の画像の文章と繋げたり、続きを補完したり、別画像の文を混ぜたりすることは絶対禁止です。その画像1枚の中に実際に印刷されている文字だけを、見えているそのままの状態（先頭や末尾が文の途中で切れていても切れたまま）で出力してください。
+各画像の上部バナー（JSON KEY: "page..."）と下部バナー（END OF IMAGE ...）は画像識別用の境界ラベルです。バナー文字列自体は絶対に文字起こしせず、必ず上部バナーに印刷された "page<番号>" キーに、その上下バナーの間に写っている本文・見出しだけを入れてください。
+【ページ順序・行順序の厳守（絶対混合禁止）】
+- 複数画像がある場合も、必ず提示された画像順（IMAGE #1, #2, ...）のまま各 "page<番号>" を対応させ、別画像の内容が隣のページにズレたり混ざったり同じ内容が重複したりしないようにしてください。
+- 【最重要・列番号順の絶対厳守（装飾見出しの末尾回し厳禁）】ページ内の読み順は画像上端（横書きは左端）に黒字で振られた番号「1, 2, 3…」と {direction} の物理的配置のみを絶対基準としてください。特にページ右端や上端の黒い帯・装飾枠の中の章タイトル（例：『第二章 【…】』）が番号「1」の位置にある場合は、必ず配列の1番目（先頭）に出力してください。本文を先に出力して装飾見出しを末尾に回すことは絶対禁止です。
+バナー以外のページ内に印刷された文字は、原本と一文字も違わず完璧に同一に文字起こししてください。
+挿絵の判定や画像座標の返却は行わないでください。
+厳禁事項：
+1. 翻訳・要約・意訳・名前の補正・文字の創作・重複出力は絶対禁止です。判読不能な文字は「□」とし、絶対に推測しないでください。
+   ※ 【括弧・会話記号の厳密保持】会話の「」・『』、括弧（）、【】、〈〉、《》、<>、＜＞、〔〕、“”、‘’、および ……・――・---・！？・？・！・、・, などの記号は絶対に省略・脱落・別記号への置換（例：「 と 『、（）と【】の混同）をせず、原本どおり正確に開閉を一致させて出力してください。行が会話の途中やダッシュ・読点・括弧（---、――、…、,、〈〉、<>）で終わっていても絶対に省略しないでください。画像に印刷されていない開き括弧（「、『、“）を勝手に追加せず、行やページが開き括弧なしで始まっていても末尾に印刷されている閉じ括弧（」、』、”、>、〉）は絶対に省略しないでください。
+2. {order_rule}意味の通りやすさや物語の流れを理由に順番を入れ替えないでください。
+3. 本文、柱、見出し、画像風にデザインされた目次行、装飾された章番号（ローマ数字 I, II, III, VIII, X 等）、区切り記号（(1/23)、◆、＊、***、※、─── 等）も省略せずそのまま文字起こししてください。
+   ※「***」や「＊＊＊」のような連続区切り記号は、1文字ずつ3行に分けず必ず1行（例："***" または "＊　＊　＊"）として出力してください。
+   ※ ページ端や上端に装飾として印刷された小さな英語の作品名帯（例："Spirit master who is thought to be..." 等）は本文ではないため、絶対に文字起こしせず除外してください。
+4. 同じ文字や記号（「あ」「っ」「！」など）が数十個以上連続する演出は無限ループを避け、おおよその個数で打ち切ってJSONを正しく閉じてください。
+5. 括弧書きのルビ（例：微笑（ほほえ）み）は出力せず、ルビ・太字は後続の【ルビ出力規則】【太字出力規則】が指定されている場合のみタグで出力してください。
+タグ付け規則（<title>・<bic> の乱用厳禁・該当行のみ正確に付与）：
+- <title>...</title> は**明確な章タイトル・大見出し**（第○章、プロローグ、エピローグ、あとがき、番外編、印刷目次に載る章タイトル等）にのみ使用し、むやみに乱用しないでください（複数行に分かれず1つのキーにまとめる）。
+  ※ 会話文（「…」）、場内アナウンス・技名セリフ（『…』）、作中のAI・システム・スキル・ステータス・メニュー項目名（【…】単独行、例：【エクストリームモード解放】や、直後に「（5000P）を行う。」等が続く『階層追加』のような作中機能名）、引用・スローガン・強調語句（“…”、"…"、（…））、単なる短い地の文や句点「。」で終わる文には絶対に <title> を付けないでください。迷う場合はタグを付けず通常の文として出力してください。
+  ※ ページ右端・上端の装飾枠・紋章・模様・網掛け帯の中や下に印刷された章タイトル（例：第三章 邪霊の暴威 等）も挿絵として無視せず、必ず <title>...</title> として文字起こししてください。
+  ※ `PRINTED_TOC` が提示されている場合、`<title>` にする章タイトルは原則として `PRINTED_TOC` に載っている章見出し（および独立した「あとがき」等）に限定し、リストにない小見出し・節見出しをむやみに `<title>` にしないでください（画像に実際に印刷されていない見出しを創作・追加することは厳禁です）。
+- <bic>...</bic> は**明確な場面転換・節区切り**（◆、◇、◆◆◆◆◆、◇◇◇、＊、***、＊　＊　＊、※、および独立した節番号・日付区切り 1、2、一、二、(1/23)、25日目 等）にのみ付与してください。文字であっても独立した節・場面の区切りであれば <bic>...</bic> を付けて構いませんが、通常の本文・セリフ・システム表示・短い感嘆文などに <bic> を乱用しないでください。
+  ※ 「───」「――」「―――」のようなダッシュ・長音線・繋ぎ線には絶対に <bic> を付けないでください。
+- 【超重要・目次ページの絶対ルール】印刷された目次ページ（目次・もくじ・各章一覧）には絶対に <title> を付けないでください！必ず目次見出しは <toc_title>...</toc_title>、各章・各項目は <toc_entry>...</toc_entry> で囲み、1項目＝1つの独立した番号キー（必ず改行）に分けて出力してください（目次全体を1行や1つのキーにまとめることは厳禁です）。
+- 太字（<b>...</b>）は後続の【太字出力規則】が指定されている場合のみ出力してください。
+行の分割規則（画像1行＝"番号":"テキスト"辞書・改行位置100%完全一致）：
+画像の上端（横書きは左端）に黒字で振られた列番号「1, 2, 3…」の各列（行）を、そのまま `"1": "..."`, `"2": "..."`, `"3": "..."` のキー・値ペアとして出力してください（番号自体は本文に文字起こししないこと）。
+※ 縦書きの列番号は「一番右が 1」で、左へ進むほど番号が大きく（1 → 2 → 3 → …）なります。
+※ **【画像と100%同一に文字起こし・省略や創作の厳禁】** 行数や文字数を計算して無理に合わせようとせず、ただ**添付された画像に実際に印刷されている見た目どおり**に、1行も省略・脱落・創作せず画像とまったく同じ内容・同じ改行で文字起こししてください。
+※ 1つの文・単語・セリフが列や行の途中で切れて次の列・行に折り返されていても（例：1列目末尾「……プライ」→2列目先頭「ドが邪魔したのだろう。」、1列目末尾「メ」→2列目先頭「インウエポン…」）、絶対に単語を補完したり2行を1つに連結したりせず、画像上で見える改行位置のまま `"番号": "その列の文字列"` として出力してください（行の連結はローカル後処理で自動実行されます）。
+※ 反対に、画像上で同じ1列（1行）の中に印刷されている文字を途中で別のキーに分割することも禁止です。画像の物理的な改行位置・行順とJSONキーをそのまま一致させてください。
+出力形式（厳守）：
+必ず各画像の page_no に対応する "page<page_no>" キーに `"1": "..."` 形式の辞書を持たせたJSONオブジェクトのみを返してください（読める文字がない場合は空辞書 {{}}）。
+例：
 {{
   "page12": {{
     "1": "<title>第一章 旅立ち</title>",
@@ -131,53 +95,68 @@ Example:
   "page13": {{
     "1": "……と彼は言った。"
   }}
-}}"""
+}}
+解説や韓国語・英語を混ぜず、上記形式のJSONのみを出力してください。"""
 
 
-CONTENT_REVIEW_PROMPT_TEMPLATE = """[ROLE] Final proofreader and edit-command generator for Japanese ebooks.
-Compare each page's JSON (`page<N>: {{"lines": {{"id1": "...", "id2": "..."}}}}`) character-by-character against its attached image (`PAGE <page_no>`). Output ONLY minimal edit commands for actual discrepancies. Omit unchanged pages entirely.
+CONTENT_REVIEW_PROMPT_TEMPLATE = """あなたは日本語電子書籍の最終校正・修正命令作成エンジンです。
+各ページのJSON（page<N>: {{"lines": {{"id1": "...", "id2": "..."}}}}）と添付された原本ページ画像（PAGE <page_no>）を1文字ずつ照合し、修正が必要な箇所だけを「編集コマンド」として返してください。
+【重要】説明文やコメントは一切不要です。各コマンドは必要なキーだけを簡潔に出力してください（C=1・T=""・B="" のような不要なデフォルトキーは省略可）。
+※ 1つのページに対して replace / plus / minus の複数種類のコマンドを必要な回数だけ何度でも組み合わせて同時に使用できます（1回・1種類に制限されません）。
+※ 【最優先・原稿の改行（行分割）構造を100%そのまま維持すること】このJSONの lines（id1, id2, ...）は原本画像に印刷されている「物理的な1行（縦書きは1列、横書きは1行）」と1文字・1改行レベルで1対1対応しています。**1行も省略・脱落させず、画像に印刷されている見た目どおりの改行位置をそのまま維持し、画像とまったく同じになるよう修正してください。**
+※ 【コマンドの実行順序（厳守）】1ページ内のコマンド配列は、必ず次の3段階の順番で実行されます：
+  ① replace（既存行ID内の文字・会話括弧修正） → ② plus（新規行の挿入） → ③ minus（不要行IDの削除）
+  すべてのコマンドの基準ID（A・B）は「このページの編集前の元の行ID（id1, id2, ...）」を基準に指定してください。
+※ 単語や文が列の途中で切れて次の行に折り返されていても（例：id5末尾「……プライ」、id6先頭「ドが邪魔したのだろう…」）、それは画像どおりの正しい状態です。絶対に replace で2行を1行に繋げたり、次の行の頭を前の行に吸収したり、改行（\n）を入れたりしないでください（行の連結はローカル後処理で自動実行されます）。
+※ 【括弧・会話記号の有無を徹底点検】各行の先頭・末尾・文中の括弧と会話記号（「」、『』、（）、【】、〈〉、《》、“”、……、――、───、！？、◆、◇、＊、※ 等）が「画像に実際に印刷されているのに抜け落ちていないか」「画像には無いのに誤って付いていないか」「「 と 『、（ と 【 を取り違えていないか」を1行ずつ原本画像と照合し、誤りがあれば必ず replace で修正してください（ただし画像自体が列・ページ端で文の途中の場合は勝手に閉じ括弧を補完しないこと）。
+※ 【replace＋minusによる行結合の絶対禁止】前後の行を1行にまとめるために、replace で行末に次行の文字を継ぎ足して minus で次行を消す操作は絶対禁止です。1列（1行）＝1IDの改行位置を100%維持してください。
 
-[EXECUTION_MODEL]
-Commands per page execute strictly in 3 phases: (1) `replace` → (2) `plus` → (3) `minus`.
-All anchor IDs (`A`, `B`) reference the original pre-edit line IDs (`id1`, `id2`, ...). Multiple commands of any type may be combined freely per page.
+【使用可能な3種類のコマンド】
+1. replace: {{"func": "replace", "A": "元の文字列", "B": "修正後の文字列", "C": 1, "T": ""}}
+   - 誤字・脱字・会話括弧の過不足・OCRで混入したルビ括弧（例：欠片（かけら）→欠片）の修正に使用。AをBに置き換えます（Cは同じAがページ内に複数ある場合の1始まり順番、通常は1。Tは空文字""）。
+   - 【重要】必ず1つの行IDの内部だけを修正し、AにもBにも絶対に改行（\n）を含めないでください。隣接する行の文章を取り込んで1行にまとめることも絶対禁止です。
+   - 【重要】基本は誤字修正に使用し、まったく別の文に置き換えるのは**最下位の最終手段**として「その位置に原本の行自体は存在するのにOCRが完全に別物・文字化け（例：『（画像内に文字なし）』等）に誤認識している場合」のみに限定してください（不要行の削除は minus、抜けた行の追加は plus を優先）。
+   - 【replace と plus の混同厳禁】画像にある行（例：「ハハハ……」）を残したまま隣の抜けた行を追加したい場合は、絶対に replace を使わず plus（T="center" 等）を使用してください。replace で元の行を消して別の行に置き換えることは厳禁です。
+2. plus: {{"func": "plus", "A": "id5", "B": "追加する行の文字列", "C": 1, "T": "up|down|center", "D": "right|left"}}
+   - OCRで抜け落ちた「独立した新しい行・見出し・場面転換記号」を追加します（既存行の文中に文字を補う場合は plus ではなく必ず replace を使ってください）。
+   - 【plus 厳格ルール】画像（PAGE <page_no>）にその行が1文字単位で実際に印刷されていることを目視確認できた場合のみ使用してください。画像上端の黒字の列番号は「一番右が 1」で、左へ行くほど番号が増えます（小さい番号＝右＝right・直前、大きい番号＝左＝left・直後）。番号の大小と左右を絶対に逆にしないでください。
+   - T="up": ページの先頭（1行目の前＝一番右）にBを追加（Aは""可）。
+   - T="down": ページの末尾（最終行の後＝一番左）にBを追加（Aは""可）。
+   - T="center": ページ途中の行を基準に新しい行Bを挿入します。【必須】Aには必ず lines の行ID（例："id5"）を指定し、Dには必ず "right"（縦書き＝Aの右隣の列・直前）または "left"（縦書き＝Aの左隣の列・直後）を指定してください（どちらも省略不可）。
+3. minus: {{"func": "minus", "A": "id5", "B": "", "C": 1, "T": ""}}
+   - 画像に存在しない重複行、ハルシネーション行、またはページ端の装飾用英語作品名帯の行を「行ごと」削除します。
+   - 【必須】Aには必ず lines の行ID（例："id18"）を指定してください。行の一部・数文字だけを削除したい場合は minus ではなく必ず replace を使ってください（minus に文字列を渡すことは禁止です）。
+4. strong: {{"func": "strong", "A": "太字にする文字列", "C": 1}}
+   - 同じページの通常の本文より線幅・濃度が明らかに太い強調フレーズ全体を <b>...</b> で囲みます（画数が多いだけの通常漢字は対象外）。replace で <b> を直接書かず必ず strong を使用してください。
+5. del_strong: （自動検収では使用禁止）既存の <b>...</b> タグは絶対に解除・削除しないでください。
+6. ruby: {{"func": "ruby", "A": "親文字", "B": "ルビ文字", "C": 1}}
+   - 漢字の横や上に小さく振られた読み・当て字・カタカナルビを <r>親文字<p>ルビ文字</p></r> として付与します。replace で <r> や <p> を直接書かず必ず ruby を使用してください。
+7. del_ruby: （自動検収では使用禁止）既存の <r>親文字<p>...</p></r> タグは絶対に解除・削除しないでください。
 
-[HARD_CONSTRAINTS]
-- Image pixels override context, grammar, and fluency. Never paraphrase, add words, swap kanji/kana (e.g., do not change printed `我慢` to `わがまま`, `レイ` to `玲`), or fill masked characters `○` (e.g., keep `ミ○ノ風ドリア`, `乳○`).
-- Preserve exact 1:1 physical line segmentation. Never join two lines using `replace`, never absorb the next line's prefix, never put `\\n` inside `A` or `B`, and never simulate line-merging via `replace` + `minus`.
-- Do NOT convert full-width/half-width characters only (e.g., `1㎝`↔`１㎝`, `BBQ`↔`ＢＢＱ`).
-- Do NOT invent missing quotes or complete truncated page starts/ends (e.g., leading `な。`, `て、`).
-- Do NOT translate; `A` and `B` must stay in original Japanese.
-- Check every quote/bracket/symbol (`「」`, `『』`, `（）`, `【】`, `〈〉`, `《》`, `“”`, `……`, `――`, `───`, `！？`, `◆`, `◇`, `＊`, `※`) for omissions, hallucinations, or type swaps.
-- Remove plain-text parenthetical ruby leaked by OCR (e.g., `欠片（かけら）` → `欠片`) via `replace`, and never add plain-text ruby. Keep existing `<r>...</r>` tags intact.
-- Protected tags: Never strip `<title>` or `<bic>` tags via `replace` (only fix typos inside them while keeping the tags). Never use `del_strong` or `del_ruby`.
-- If `PRINTED_TOC` is provided, verify decorative frames/crests/bands for missed chapter titles (add via `plus` with `<title>...</title>`) and remove stray decorative English book-title bands via `minus`. Never overwrite unrelated body text with a TOC title.
-- On TOC pages where `<toc_title>` and multiple `<toc_entry>` items are merged on 1 line, split them into 1 item per line using `replace` and `plus`.
-- If `previous_error` exists, fix formatting and match `A` strictly to current `lines`.
-- If `previous_commands` exists, inspect the resulting `lines` against the image and fix any prior edit errors.
-- If `verification_feedback` exists, re-check the image column numbers and `lines` directly before regenerating commands (do not blindly trust feedback).
-
-[ALLOWED_COMMANDS] (omit default keys like `C=1`, `T=""`, `D=""` when unused)
-1. `replace`: `{{"func": "replace", "A": "old", "B": "new", "C": 1, "T": ""}}`
-  - Fix typos, missing chars, brackets, or leaked plain ruby inside ONE line ID. `C` = 1-based occurrence index. No `\\n`.
-  - Use full-line text replacement ONLY as a last resort when the line physically exists in the image but OCR produced total gibberish (e.g., `（画像内に文字なし）`). Never overwrite an existing valid line to insert a missing neighbor (use `plus`).
-2. `plus`: `{{"func": "plus", "A": "id5", "B": "new line", "C": 1, "T": "up|down|center", "D": "right|left"}}`
-  - Insert a missing standalone line/heading/divider verified visually in the image. (Use `replace` for missing characters within an existing line.)
-  - Vertical column index: `1` is rightmost; smaller number = `right` (before), larger number = `left` (after).
-  - `T="up"`: before line 1 (`A` may be `""`). `T="down"`: after last line (`A` may be `""`).
-  - `T="center"`: requires anchor `A` (`"idN"`) AND `D` (`"right"` = before anchor, `"left"` = after anchor).
-3. `minus`: `{{"func": "minus", "A": "id5", "B": "", "C": 1, "T": ""}}`
-  - Delete an entire line (duplicate, hallucination, or decorative English title band). `A` must be a line ID (`"idN"`), never literal text. For partial deletions, use `replace`.
-4. `strong`: `{{"func": "strong", "A": "phrase", "C": 1}}`
-  - Wrap genuinely bold phrases (thicker stroke/density than surrounding body, not merely dense kanji) in `<b>...</b>`. Do not write `<b>` inside `replace`.
-5. `del_strong`: Forbidden in automated review.
-6. `ruby`: `{{"func": "ruby", "A": "base", "B": "ruby", "C": 1}}`
-  - Wrap printed furigana/ateji/katakana ruby in `<r>base<p>ruby</p></r>`. Do not write `<r>`/`<p>` inside `replace`.
-7. `del_ruby`: Forbidden in automated review.
-
-[CHECK_ITEMS] {checks_text}
-
-[OUTPUT_FORMAT]
-Return strictly valid JSON only (no commentary):
+【絶対厳禁事項】
+- 【絶対最優先・画像至上主義】原本画像（PAGE <page_no>）が文脈・文法・自然さより100%優先します。画像に実際に印刷されている文字・表記・記号・並び順だけを絶対基準にしてください。
+  ※ 勝手な意訳・言い換え・語句の追加（「もう」「約」等を勝手に入れる）・漢字とひらがなの書き換え（例：画像が「我慢」なのに「わがまま」に変える等）は絶対禁止です。画像にそう印刷されているなら、文として不自然に見えても絶対に書き換えないでください。
+  ※ 画像に「レイ」と印刷されていれば「玲」に直さず「レイ」のまま、画像に「ミ○ノ風ドリア」や「乳○」のように伏せ字「○」が印刷されていれば「ラ」や漢字に直さず「○」のまま維持してください。
+- 【ルビ（ふりがな）の混入禁止・誤混入の削除】漢字の横に小さく振られたルビを本文中に（いなばゆきお）のように平文括弧で追加することは絶対禁止です。OCRが誤って平文のルビ括弧（例：「欠片（かけら）」）を混入させている場合のみ replace で括弧ごと削除してください。なお、既存の <r>親文字<p>ルビ</p></r> タグは正常なマークアップなので絶対に削除しないでください。
+- 【無理な修正の禁止】画像と現在のテキストが一致しているページは、何も変更せず出力から完全に除外してください。
+- 【全角・半角変換の禁止】「1㎝」→「１㎝」、「BBQ」→「ＢＢＱ」のような全角・半角の変換だけのreplaceは絶対に出力しないでください。
+- 【ページ冒頭・末尾の断片改変禁止】ページ先頭が「な。」「て、」のように前ページの続きで始まっている場合、勝手に「「」に変えたり削除したりしないでください。
+- ページ冒頭や末尾が文・セリフの途中で途切れていても、画像上でも実際に途切れているのであれば正常です。隣接ページから文字を借りて文や閉じ括弧「」を補完・完成させることは絶対禁止です。
+- 翻訳禁止。AとBは必ず原本の日本語のみを使用してください。
+【<title>・<bic> タグの絶対保護（解除禁止）】
+- すでに <title>...</title> または <bic>...</bic> タグが付いている行について、replace で <title> や <bic> タグを外して（解除して）通常の文に戻す操作は**絶対禁止**です（タグの要否・解除判定は専用の「目次・区分者判別」工程で実施します）。
+- <title>...</title> や <bic>...</bic> の内部に明らかなOCR誤字・脱字がある場合のみ、必ず <title>...</title>・<bic>...</bic> タグを維持したまま文字だけを修正してください。
+【その他のタグ規則】
+- 新規行を plus で追加する場合の <title>...</title> は明確な章タイトル・大見出しにのみ使用し、<bic>...</bic> は場面転換・節区切りにのみ使用してください。
+- 目次タイトルは <toc_title>...</toc_title>、目次項目は <toc_entry>...</toc_entry> を使用し、太字・ルビの付与および削除は必ず専用コマンド（strong / del_strong / ruby / del_ruby）で行ってください（replace で <b>・<r>・<p> を手書きしないこと）。
+  ※ 印刷目次ページで目次タイトルと複数の目次項目が1行に連結されている場合（例：<title>目次 第一章… 第二章…</title>）は、そのまま放置せず replace と plus を使って <toc_title>目次</toc_title> と各 <toc_entry>...</toc_entry> を1行ずつ適切に改行・分割してください。
+- PRINTED_TOC が渡されている場合、各ページ画像の右端・上端の装飾枠・紋章・網掛け帯の中や下に PRINTED_TOC の章タイトルが印刷されていないか必ず確認してください。OCRで抜け落ちていれば plus（T="up" 等）で <title>...</title> として追加し、余計な英語の装飾作品名帯が混入していれば minus で削除してください（画像に実際に印刷されていない見出しを無関係な本文へ追加・上書きすることは厳禁です）。
+- 修正が必要な箇所は必ず "page<数字>" のコマンド配列に入れてください。修正不要なページは出力に含めないでください。
+- page<N>に previous_error がある場合は、コマンド形式の誤りを直して必ず現在のlinesに正確に一致するAを指定してください。
+- page<N>に previous_commands（前回実際に実行された修正コマンド履歴）がある場合は、その修正結果（現在のlines）と原本画像を照合し、「前回の修正コマンドに誤りや不自然な点（削除ミス・誤挿入・誤変換）がないか」を必ず点検して、おかしい箇所があれば現在のlinesに対して修正コマンドを出してください。
+- page<N>に verification_feedback（前回の検収で承認されたコマンドと拒否されたコマンド＋理由）がある場合は、それを参考にしつつも**完全に鵜呑みにせず**、必ず画像上端の列番号と現在のlinesを直接目視で再確認し、正しい修正コマンドを作り直してください。
+点検項目: {checks_text}。
+出力JSON形式（厳守・不要キー省略可）：
 {{
   "page10": [
     {{"func": "minus", "A": "id1"}},
@@ -186,201 +165,194 @@ Return strictly valid JSON only (no commentary):
     {{"func": "plus", "A": "id6", "B": "id6の右隣(直前)に挿入する新しい行", "T": "center", "D": "right"}},
     {{"func": "replace", "A": "栄を張っちゃった", "B": "見栄を張っちゃった"}}
   ]
-}}"""
+}}
+指定されたJSON形式のみを出力してください。"""
 
 
-VERIFY_REVIEW_COMMANDS_PROMPT = """[ROLE] Final gatekeeper for proposed Japanese ebook proofread commands.
-Compare each page image (`PAGE <page_no>`, column indices at top), current text, and proposed commands (`<id1>`, `<id2>`, ...).
+VERIFY_REVIEW_COMMANDS_PROMPT = """あなたは日本語電子書籍の校正コマンド最終チェック担当者です。
+【基本方針：妥当なOCR修正は積極的に承認（通過）させること】
+各ページの画像（PAGE <page_no>・上端に列番号あり）と現在のテキスト、そして提案された修正コマンド一覧（<id1>, <id2>, ...）を確認し、**明らかに原本画像と矛盾する破壊的なコマンドだけ**を rejected 配列に返してください。
+※ 以下の妥当な修正は絶対に拒否（reject）しないでください：
+- OCRの誤字・脱字・漢字や仮名の誤認識の修正（例：「くことにした」→「行くことにした」「呆れた」等）
+- 会話括弧「」『』・句読点・記号（！、？、…、――）の過不足を画像どおりに直す修正
+- 本文に誤混入したルビ括弧（例：「欠片（かけら）」→「欠片」）の削除
+- 画像に実際に印刷されている抜け行を plus で追加する修正
+- 迷った場合や判断が微妙な場合は reject せず、必ず承認（result="none"）してください。
 
-[POLICY]
-Approve valid OCR corrections liberally. Reject ONLY clearly destructive commands that contradict the image. When uncertain, approve (`result="none"`).
-
-[APPROVE_BY_DEFAULT]
-- Typo, missing-char, kanji/kana OCR fixes.
-- Quote/bracket/punctuation (`「」『』！？…――`) fixes matching the image.
-- Removal of leaked plain-text parenthetical ruby (e.g., `欠片（かけら）` → `欠片`).
-- `plus` adding a line visibly printed in the image.
-
-[REJECT_ONLY_IF]
-1. Invents or completes text not printed in the image (completing cut-off endings, adding ruby into body text, filling masked `○`).
-2. `replace` overwrites a valid printed line (`A`) with an unrelated line (`B`).
-3. `plus` inserts text (`B`) not printed in the image, or duplicates an already existing line. (Do NOT reject `T="center"` solely for position offset—downstream re-verifies position.)
-4. `minus` has non-ID `A`, or deletes a line actually printed in the image.
-5. Uses `sum`, or merges lines by placing `\\n` inside `replace` `A`/`B`.
-6. Strips existing `<title>`, `<bic>`, `<b>`, or `<r>` tags via `replace`, or uses `del_strong`/`del_ruby`.
-
-[OUTPUT]
-- No fatal issues: `result="none"`, `rejected=[]`.
-- Fatal issues only: `result="reject"`, populate `rejected` with each command `id` and a concise Korean (`한국어`) `reason`.
+明確に除外（reject）すべき致命的なコマンドのみ：
+1. 原本画像にまったく存在しない文字・文を勝手に創作・補完している（例：ページ末尾の途切れた文を勝手に完結させている、ルビを本文に追加している、伏せ字「○」を勝手な文字に変えている）。
+2. 画像に正しく印刷されている行（A）を、まったく別の行（B）に replace で上書きして元の行を消している。
+3. plus で追加文字列 B が原本画像に実際に印刷されていない、またはすでに同じ行がテキスト内に存在する重複行である（T="center" の位置ズレは後続工程で自動再判定されるため、B が画像に実在するなら位置だけを理由に reject しないでください）。
+4. minus で A が行ID（idN）でない、または画像上に実際に存在する行を削除しようとしている。
+5. sum コマンドを使用している、replace の A や B に改行（\n）を含めて複数行を1行に連結しようとしている。
+6. replace で元の文字列 A に含まれていた <title>・<bic>・<b>・<r> タグを解除・削除している、または del_strong / del_ruby コマンドで既存の <b>・<r> タグを解除している。
+規則：
+- 上記の致命的な問題がない場合は、必ず result="none", rejected=[] を返してください。
+- 致命的な問題があるコマンドだけ、result="reject" としてその id と韓国語の具体的な理由 reason を rejected 配列に入れてください。
 DATA:
 """
 
 
-MINUS_VOTE_PROMPT = """[ROLE] Final arbiter for proposed line deletions (`minus`) in Japanese ebooks.
-Each item provides `id`, `line_id` (e.g., `"id6"`), `target_text`, and full page `lines`. Visually inspect `PAGE <page_no>` (black column numbers `1, 2, 3...` at top with light gray dividers) and vote `"delete"` or `"cancel"`.
+MINUS_VOTE_PROMPT = """あなたは日本語電子書籍の「行削除（minus）最終投票」担当者です。
+先の校正工程で行の削除（minus）が提案されました。各項目には `id`、`line_id`（例："id6"）、`target_text`（削除候補の行）、および現在のページ全行 `lines` が渡されます。
+添付された原本ページ画像（PAGE <page_no>・上端に黒字の列番号 1, 2, 3... と薄い灰色の列区切り線あり）と `target_text` を厳密に照合し、その行を削除（"delete"）すべきか、削除を取り消して維持（"cancel"）すべきかを判定してください。
 
-[INSPECTION_PROCEDURE]
-1. Check column `line_id` (e.g., `id6` → column `6`) and adjacent columns from the very top edge (right beneath the index number) to the bottom edge.
-2. Pay extra attention to short 1–5 char wrapped lines (`わー」`, `た。`, `ない。`, `……`) tucked at the very top of a column.
-3. Inspect neighboring lines (`id5`, `id7`): if the preceding line ends mid-sentence or without its closing quote and `target_text` continues/closes it, it is very likely genuinely printed.
+【最重要確認手順（列番号と短い折り返し行の見落とし厳禁）】
+1. `line_id`（例："id6" → 画像上端の列番号 6 付近）およびその前後の列を、**一番上端（列番号のすぐ下）から一番下端まで**1文字ずつ確認してください。
+2. 特に「わー」」「た。」「ない。」「……」のような **1〜5文字程度の短い折り返し行** は、列の一番上端に小さく印刷されているため見落としやすいです。必ず該当列の最上部を拡大して確認してください！
+3. `lines` の直前の行（例：`id5`）と直後の行（例：`id7`）の文脈も確認してください。もし直前の行が閉じ括弧「」なしで途切れており、`target_text`（例：「わー」」）がその文やセリフの続き・閉じ括弧になっている場合、原本画像にもその短い行が実際に印刷されている可能性が極めて高いです。
 
-[DECISION_RULES]
-- `"cancel"` (keep line) if:
-  1. `target_text` (even with minor OCR errors) is visibly printed anywhere on the page.
-  2. It is a printed `<title>` or `<bic>` heading/divider.
-  3. Any doubt remains (default to `"cancel"`).
-- `"delete"` (confirm removal) ONLY if:
-  1. After checking the entire page, `target_text` is 100% absent (pure hallucination) or an extra duplicate of a line printed only once.
-  2. It is a stray decorative English book-title band printed at the margin/edge.
+【判定基準（厳守・画像至上主義）】
+- "cancel"（削除取消・行を維持）にすべき場合：
+  1. `target_text`（または一部誤認識を含む対応する文字列）が、原本ページ画像（PAGE <page_no>）の中に**実際に印刷されている**場合（短い1〜数文字の折り返し行や、前後の行と似て見える行であっても、画像上に実在するなら絶対に "cancel" にしてください）。
+  2. `<title>` や `<bic>` タグが付いた見出し・区切り記号であり、画像上に実際に印刷されている場合。
+  3. 少しでも「画像に印刷されているかもしれない」「確認しきれない」と感じた場合（迷ったら必ず "cancel"）。
+- "delete"（削除確定）にすべき場合：
+  1. 該当列およびページ画像全体を隅々まで確認し、`target_text` が画像上に**まったく存在しない**（純粋なOCRハルシネーション、または画像に1回しか印刷されていない行をOCRが2回重複出力した余剰行）と100%確信できる場合のみ。
+  2. ページ端・上端に装飾として印刷された小さな英語の作品名帯など、本文ではない装飾テキストが誤って混入している場合。
 
-Write `reason` concisely in Korean (`한국어`).
+- reason は韓国語（한국어）で簡潔に記述してください（例：이미지 6번 열 상단에 실제로 인쇄되어 있어 삭제 취소 / 이미지에 없는 중복 출력 행이므로 삭제）。
 DATA:
 """
 
 
-PAGE_CHECK_PROMPT = """[ROLE] Binary quality gate for reading order in Japanese ebook pages.
-Compare each page image (`PAGE <page_no>`) against its transcribed text. Judge ONLY whether line reading order is correct (`true`/`false`). Ignore typos and minor character differences.
-
-[RULES]
-- `false`: Lines/columns are out of physical order (e.g., vertical right-to-left reversed, heading placed after body).
-- `true`: Physical reading order matches the image (sentences wrapped across multiple columns/lines are normal).
-
-[OUTPUT_FORMAT]
-Return strictly valid JSON only (no reasons or commands):
+PAGE_CHECK_PROMPT = """あなたは日本語電子書籍の最終品質ゲート（ページチェック）担当者です。
+添付された各ページ画像（PAGE <page_no>）と現在のテキストを照合し、「行の読み順（順序）」と「不自然な改行（1文の途中分割）」に問題があるかどうかだけを true / false で判定してください。
+【重要】修正コマンドや理由（reason）は一切出力しないでください。誤字脱字や細かな表記差はここでは見ません。
+判定基準：
+- false にすべき場合：画像と行の順番（縦書きの右→左順や見出しと本文の順など）が入れ替わっている場合。
+- true にすべき場合：行の順序に明確な問題がない場合（1つの文が複数列・複数行に折り返されて分かれているのは画像どおりの正常な状態です）。
+出力JSON形式（厳守）：
 {
   "p10": true,
   "p11": false
 }
+指定されたJSON形式のみを出力してください。
 DATA:
 """
 
 
-PLUS_POSITION_VERIFY_PROMPT = """[ROLE] Insertion-position resolver for Japanese ebook `plus` commands.
-Each item gives `id`, `inserted` (new line text), and existing `lines` (`"1": "...", "2": "..."`, excluding `inserted`).
-
-[PROCEDURE]
-1. Read `PAGE <page_no>` using black edge numbers (`1` = rightmost/top, increasing leftward/downward) and faint gray column dividers.
-2. Locate where `inserted` is visibly printed in the image, and match its neighboring printed lines to line indices in `lines`.
-3. Select exactly one `anchor_line` (integer `1..N` present in `lines`) and `position` (`"before"` = right/preceding, `"after"` = left/following).
-
-[HARD_CONSTRAINTS]
-- Never output `"ignore"`, `"skip"`, or `"keep"`. Every `id` must resolve to one valid `(anchor_line, position)` pair.
-- Write `reason` concisely in Korean (`한국어`, e.g., `이미지 4번 열에 위치하므로 3번 줄 뒤(after)에 배치`).
+PLUS_POSITION_VERIFY_PROMPT = """あなたは日本語電子書籍の「行挿入（plus）位置」最終決定エンジンです。
+先の校正工程で新しい行（inserted）が追加されました。各項目には `id`、`inserted`（追加する行の文字列）、および現在の既存行一覧 `lines`（`"1": "テキスト", "2": "テキスト", ...` 形式、inserted はまだ含まれていません）が渡されます。
+【画像至上主義・列番号と区切り線で挿入位置を直接特定する】
+- 画像上端の黒字番号（1, 2, 3...）と薄い灰色の列区切り線を見て、縦書きは「1 が一番右（先頭）、番号が大きいほど左（後）」、横書きは「1 が一番上、番号が大きいほど下」として読んでください。
+- まず原本ページ画像（PAGE <page_no>）の中で `inserted` の文字が実際に印刷されている列・行を探し、その前後にある既存行が `lines` の何番（1, 2, 3...）に対応するか照合してください。
+- 次に、`inserted` が `lines` の基準行番号 `anchor_line`（整数 1..N）の「直前（before：縦書きなら右側・前）」に入るのか「直後（after：縦書きなら左側・後）」に入るのかを必ず1つだけ決定してください。
+【絶対厳守の出力ルール】
+- **「ignore（スキップ・取消）」や「keep（現状維持）」のような曖昧な選択は一切禁止です。** すべての項目（id）について、必ず `anchor_line`（`lines` に存在する行番号の整数）と `position`（`"before"` または `"after"`）の1組を出力してください。
+- reason は韓国語（한국어）で簡潔に記述してください（例：이미지 4번 열에 위치하므로 3번 줄 뒤(after)에 배치）。
 DATA:
 """
 
 
-TOC_RECONCILE_PROMPT = """[ROLE] Ebook heading (`<title>`) and divider (`<bic>`) reconciliation engine.
-Cross-check `<title>` candidates (`tag_type='title'`), `<bic>` candidates (`tag_type='bic'`), and other `candidates` against `prev_context`, `next_context`, `printed_toc` (+ attached TOC images), and `current_chapters`.
-
-[RULES]
-1. Keep `chapter_title` strictly in original Japanese (no translation, no `<title>`/`<bic>` tag strings).
-2. Strict `printed_toc` authority for `heading_level=1` (`<title>`):
-  - When `printed_toc` (or TOC images) exist, allow `heading_level=1` ONLY for actual `printed_toc` entries (and standalone `あとがき`, etc.).
-  - Non-TOC subheadings/episode titles currently marked as `<title>` (`is_chapter_now=true`) MUST be moved: put in `promotions` with `heading_level=2` (`<bic>`) if standalone section breaks, or in `demotions` to revert to plain paragraphs.
-  - True TOC chapters prefixed with symbols and misclassified as `<bic>` (e.g., `◆第一章`, `◆ エピローグ`, `◆ プロローグ`) MUST be promoted to `heading_level=1` in `promotions` with normalized `chapter_title` matching `printed_toc` (e.g., `第１章`, `エピローグ`, `プロローグ`).
-  - Never overwrite ordinary body prose with a TOC title or divider symbol (`<bic>` `chapter_title` must match the candidate line text).
-3. Criteria for `heading_level=2` (`<bic>`):
-  - Standalone scene breaks, section numbers, date markers (`◆`, `◇`, `◇◇◇`, `＊`, `***`, `1`, `2`, `3`, `(1/23)`, `一`, `二`, `25日目`). Text markers are allowed if standalone dividers.
-  - Do not assign bare numbers/symbols to `heading_level=1`. Do not tag dashes (`───`, `――`), prose, or dialogue as `<bic>`.
-  - Normalize OCR style variance across `<bic>` markers within the same book using consistent formatting in `chapter_title`.
-4. Put false positives in `demotions`: dialogue (`「…」`), announcements/skills (`『…』`), in-world AI/system/status lines (`【…】`), quotes/emphasis (`“…”`, `"…"`, `（…）`), sentences ending in `。`, inline symbols/numbers, or non-TOC subheadings mistaken for `<title>`.
-  - Printed TOC page numbers belong to the source print edition and do NOT match `page_no`. Judge strictly by text and surrounding context.
-5. Do not re-add items to `promotions` if already correctly classified (`is_chapter_now=true`, `heading_level=1` matching `printed_toc`, or valid `is_section_now=true`, `heading_level=2`).
-6. Write `reason` strictly in Korean (`한국어`).
+TOC_RECONCILE_PROMPT = """あなたは電子書籍の目次（<title>）・区分者（<bic>）判定および相互修正エンジンです。
+OCR工程で <title> タグが付いたタイトル・小見出し候補（tag_type='title'）、<bic> タグが付いた場面転換・区分記号候補（tag_type='bic'）、およびその他の見出し候補（candidates）について、直前の本文（prev_context）と直後の本文（next_context）、さらに印刷目次（printed_tocおよび添付目次画像）や既存の章構成（current_chapters）を照合してください。
+規則：
+1. 絶対に他言語（韓国語・英語など）へ翻訳しないでください。chapter_titleは必ず原本どおりの日本語で返してください（<title>や<bic>等のタグ文字列は絶対に含めないでください）。
+2. 【最重要・印刷目次の厳格遵守（<title>・<bic> 乱用厳禁）】
+   - printed_toc（または添付目次画像）が存在する場合、**heading_level=1（<title>）にできるのは printed_toc に実際に載っている章タイトル（および独立した「あとがき」等）だけ**です！
+   - printed_toc に載っていない節見出し・サブタイトル・エピソード見出し（例：「ロクコの回想」等）が誤って <title>（is_chapter_now=true）になっている場合は、**絶対にそのまま放置せず**、場面・節の区切りとして独立しているなら heading_level=2（<bic>）として promotions に入れるか、単なる見出し風本文なら demotions に入れて通常段落へ戻してください。
+   - 逆に、printed_toc に一致する章なのに current_chapters と表記がズレているもの、または**「◆第一章」「◆ エピローグ」「◆ プロローグ」のように先頭に「◆」等の記号が付いて誤って <bic>（heading_level=2）にされている章見出し**は、絶対に <bic> のままにせず**必ず promotions（heading_level=1）に入れ、chapter_title を印刷目次の正確な表記（例：「第１章」「エピローグ」「プロローグ」「EXエピソード ロクコ is 抱き枕」）へ修正してください！**
+   - 【厳禁】候補行のテキストが章タイトルや区分記号とは無関係な通常の本文である場合、その本文を印刷目次の章タイトルや「◆」等の区分記号で上書きすることは絶対禁止です（<bic> にする場合、chapter_title は必ず元の候補行のテキストと一致させてください）。
+3. <bic>（heading_level=2）の判定基準：
+   - 場面転換や節の区切りを示す記号・独立した節番号・日付区分表記（例：◆, ◇, ◇◇◇, ＊, ***, 1, 2, 3, (1/23), 一, 二, 25日目 等）は tag_type='title' や is_chapter_now=true であっても heading_level=2（<bic>）として promotions に追加してください。文字であっても独立した場面・節の区切りであれば <bic> にして構いません。
+   - ただし、単なる記号や数字の「1」「2」「3」等を heading_level=1（<title>）にしないでください。また「───」「――」等のダッシュ・長音線や通常のセリフ・本文に <bic> を付けないでください。
+   - 【重要】同じ書籍内で複数の <bic> 区分者が同じ規則（例：全角・半角数字、◆の有無、括弧の形式など）に属しているのにOCRの揺れで表記が不揃いな場合は、chapter_titleに統一後の表記を入れて表記を揃えてください。
+4. demotions には、会話文（「…」）、場内アナウンスやセリフ・技名（『…』）、作中のAI・システム・スキル・ステータス・セリフ表示（【…】単独行、例：【エクストリームモード解放】等）、引用スローガン・強調語句（“…”、"…"、（…））、句点「。」で終わる通常の文、または通常の本文・文中の記号や数字などが誤って <title> や <bic> に指定されている場合を必ず入れてください（印刷目次 printed_toc に完全一致する見出しでない限り、節見出しや一般文を <title> にしてはいけません）。
+   ※ 印刷目次のページ番号は底本側の番号であり、本データの page_no とは一致しません。ページ番号で推測せず、必ず候補テキストの文字列と前後文脈だけで判定してください。
+5. すでに is_chapter_now=true かつ heading_level=1 であり、**さらに印刷目次（printed_toc）の表記とも完全に一致している章**、またはすでに is_section_now=true かつ heading_level=2 が妥当な区分者は promotions に重複して入れる必要はありません。
+6. reasonは必ず韓国語（한국어）で記述してください。
 """
 
 
-ILLUST_TOC_DETECT_PROMPT = """[ROLE] Illustration and decorative TOC detector for Japanese ebooks.
-Inspect each attached illustration image (`PAGE <page_no>`) and classify its `kind`.
+ILLUST_TOC_DETECT_PROMPT = """あなたは電子書籍の挿絵画像・目次判定エンジンです。
+添付された各挿絵画像（PAGE <page_no>）を確認し、それぞれのpage_noについてkindを判定してください。
+規則：
+1. 通常の挿絵・口絵・表紙など、目次でも章見出しでもない画像はkind="none", title="", entries=[]としてください。
+2. 章タイトル一覧（目次表）が印刷されたページはkind="toc_list"、titleに目次見出し（例：目次）、entriesに各目次項目を上から（縦書きは右から左へ）読み順で入れてください。ページ番号がなくても目次一覧ならtoc_listです。
+   ※ 目次項目の横や下に印刷されているページ番号（例：002、015 等）は entries の文字列に含めず、タイトル文字列のみを抽出してください。
+3. 背景やイラストとともに「プロローグ」「第1章 ○○」「I ◆ ○○」「エピローグ」「あとがき」「番外編」など単一の章・節タイトルが描かれている扉絵はkind="chapter_title"、titleにその章タイトルのみを原本の文字どおりに入れ、entries=[]としてください。
+4. 絶対に他言語（韓国語・英語など）へ翻訳しないでください。ルビ（ふりがな）および装飾用の小さな英語作品名帯は除外し、原本に印刷されたタイトル文字のみを返してください。
+5. 入力されたすべてのpage_noについて結果をpages配列で返してください。reasonは必ず韓国語（한국어）で記述してください。"""
 
-[RULES]
-1. Normal illustrations, color plates, covers → `kind="none"`, `title=""`, `entries=[]`.
-2. Printed TOC list pages (even without page numbers) → `kind="toc_list"`, `title` = TOC heading (e.g., `目次`), `entries` = ordered chapter titles (top-to-bottom; vertical right-to-left). Strip printed page numbers (e.g., `002`, `015`) from entries.
-3. Title/divider splash pages displaying a single chapter/section title with artwork (e.g., `プロローグ`, `第1章 ○○`, `I ◆ ○○`, `エピローグ`, `あとがき`, `番外編`) → `kind="chapter_title"`, `title` = verbatim heading only, `entries=[]`.
-4. Never translate; strip ruby (furigana) and decorative small English book-title bands.
-5. Return an entry in `pages` for every input `page_no`. Write `reason` strictly in Korean (`한국어`)."""
 
-
-ILLUST_TOC_VALIDATE_PROMPT = """[ROLE] Context validator for illustration-derived chapter-title candidates.
-Evaluate each candidate (`page_no`, `title`) using `prev_context`, `next_context`, and `existing_chapters`.
-
-[RULES]
-1. Add to `approved` if the context boundary naturally marks a scene break or new chapter start.
-2. Exclude unnatural mid-dialogue/mid-sentence captions or decorative text.
-3. Return `chapter_title` strictly in original Japanese. Write `reason` strictly in Korean (`한국어`).
+ILLUST_TOC_VALIDATE_PROMPT = """あなたは電子書籍の挿絵由来・目次候補の文脈判定エンジンです。
+各候補（candidates）は挿絵画像から抽出された章タイトル候補（page_no, title）です。直前の本文（prev_context）と直後の本文（next_context）、および既存の章一覧（existing_chapters）を確認し、その挿絵位置で新しい章として分割するのが自然かつ妥当か判定してください。
+規則：
+1. 前後の文脈（prev_contextの終わりとnext_contextの始まり）が場面転換や新章開始として自然であればapprovedに含めてください。
+2. 会話の途中や一文の途中など明らかに不自然な挿絵キャプションや装飾文字は除外してください。
+3. chapter_titleは原本どおりの日本語のみを返し、絶対に翻訳しないでください。reasonは必ず韓国語（한국어）で記述してください。
 """
 
 
-MISSING_TOC_PROMPT = """[ROLE] Missing chapter-heading locator and targeted edit-command generator.
-Find the exact `page_no` where each `missing_titles` entry actually starts, using OCR `pages` (text pages include `lines: {"id1": "..."}`) and attached images.
-
-[RULES]
-1. Keep `chapter_title`, `commands`, and `paragraphs` strictly in original Japanese.
-2. Existing text pages (`type='text'` with `lines`): NEVER rewrite the full page. Set `need_full_reocr=false`, `paragraphs=[]`, and emit minimal `commands` (`func`, `A`, `B`, `C`, `T`, `D`):
-  - `plus`: Insert missing heading (start of page: `{"func": "plus", "A": "", "B": "<title>第二章 【俺は皇女殿下のもの】</title>", "C": 1, "T": "up", "D": ""}`; after `id1`: `{"func": "plus", "A": "id1", "B": "<title>...</title>", "C": 1, "T": "center", "D": "down"}`).
-  - `replace`: Wrap or fix an existing heading line lacking `<title>...</title>` or missing symbols (e.g., `{"func": "replace", "A": "第二章 俺は皇女殿下のもの", "B": "<title>第二章 【俺は皇女殿下のもの】</title>", "C": 1, "T": "", "D": ""}`).
-  - Forbidden: `minus`, `sum`, `change`, or altering body prose.
-  - If already properly tagged in `lines` but unrecognized as a chapter, return `para_index` (0-based), `commands=[]`, `need_full_reocr=false`.
-3. Never rewrite full pages for any page type (including `illustration` / `missing_or_blank`). For illustration title pages (`type='illustration'`), return `need_full_reocr=false`, `commands=[]`, `paragraphs=[]`, `para_index=0`, with `chapter_title` and `page_no`.
-4. Printed TOC page numbers refer to the print edition, NOT input `page_no`.
-5. Visual confirmation only: add to `found` ONLY when the heading text is visibly printed/drawn in `PAGE <page_no>`. Never guess from story context or scene breaks. If absent, return `found: []`.
-6. Write `reason` strictly in Korean (`한국어`).
+MISSING_TOC_PROMPT = """あなたは電子書籍の欠落章見出し特定・編集コマンド作成エンジンです。以下のページ範囲の中に、印刷目次には存在するが現在の章構成から欠落している章見出し（missing_titles）が含まれています。
+各ページのOCR情報（pages、テキストページには lines: {"id1": "...", "id2": "..."} を含む）および添付されているページ原本画像を確認し、それぞれのmissing_titlesが実際に開始する正確なpage_noを特定してください。
+規則：
+1. 絶対に他言語（韓国語・英語など）へ翻訳しないでください。chapter_title・commands・paragraphsは必ず原本の日本語のみを返してください。
+2. 【既存テキストページ（type='text'）の修正は必ず commands で行う（全文書き換え禁止）】
+   - 既存テキストページに lines がある場合は、ページ全体の全文を paragraphs に書き直さず、必ず検収と同じ編集コマンド配列（commands）で必要な箇所だけを修正し、need_full_reocr=false, paragraphs=[] にしてください。
+   - 使用可能なコマンド形式（func, A, B, C, T, D）：
+     * plus: 抜け落ちた章見出し行を追加（例：先頭に追加なら {"func": "plus", "A": "", "B": "<title>第二章 【俺は皇女殿下のもの】</title>", "C": 1, "T": "up", "D": ""}、id1の直後なら {"func": "plus", "A": "id1", "B": "<title>...</title>", "C": 1, "T": "center", "D": "down"}）。
+     * replace: 既存行に章見出しが含まれているのに <title>...</title> が付いていない、または記号・文字が一部抜けている場合に使用（例：{"func": "replace", "A": "第二章 俺は皇女殿下のもの", "B": "<title>第二章 【俺は皇女殿下のもの】</title>", "C": 1, "T": "", "D": ""}）。
+     * 【厳禁】minus / sum / change は絶対に使用しないでください。本文行を書き換えたり統合・削除したりすることも絶対禁止です（欠落した章タイトルの追加・タグ付けのみ行うこと）。
+   - すでに lines 内に <title>...</title> 付きで正しく記載されている場合でも、章として認識されていないなら para_index に該当行番号（0始まり）を指定し、commands=[]・need_full_reocr=false としてください。
+3. 【全文書き換え絶対禁止（type='illustration'・'missing_or_blank' 含む）】
+   - 既存テキストページはもちろん、いかなるページでもページ全体の全文を書き直すことは原則禁止です（need_full_reocr=false、paragraphs=[] を基本としてください）。
+   - もし type='illustration' の扉絵であれば、need_full_reocr=false, commands=[], paragraphs=[], para_index=0 として chapter_title と page_no だけを返してください。
+4. 印刷目次に書かれたページ番号は底本側の番号であり、入力画像の page_no とは一致しません（1画像が1〜3ページに分割されるため）。
+5. 【厳守・画像至上主義】添付された該当ページ画像（PAGE <page_no>）の中に、missing_titles の章タイトル文字（例：「第八章 その視線は」や装飾枠内の章見出し）が「実際に文字として印刷・描画されていること」を目視で確認できたページだけを found に入れてください。画像にその章タイトルが印刷されていない通常本文ページを物語の文脈・区切り記号・場面転換だけで推測して found に入れることは絶対禁止です！該当ページがなければ必ず found: [] を返してください。
+6. reasonは必ず韓国語（한국어）で記述してください。
 """
 
 
-STRUCTURE_AUDIT_PROMPT = """[ROLE] Full-authority structural auditor and auto-fixer for finished ebooks.
-Inspect 6 dimensions and emit executable fixes directly in `fixes` (do not merely report issues):
-(1) `source_pages` numbering and `illustration_order` match original order.
-(2) No obvious duplicate or inverted pages, prose, TOC entries, or headings.
-(3) `printed_toc` entries match actual `chapters` titles and saved EPUB `navigation` links.
-(4) `saved_epub` `spine` and `navigation` order match `chapters` order.
-(5) Printed TOC page is not erroneously split into multiple empty chapters.
-(6) Illustration-derived chapter titles sit in original page order and flow naturally with adjacent text.
-
-[FIX_ACTIONS]
-- `demote_headings` (`page_no`, `text`, `to_section`, `reason`):
-  - If `printed_toc` (or TOC images) exist, demote ANY non-TOC heading (except standalone `あとがき`, etc.) from `<title>` (`to_section=true` for `<bic>` dividers, `false` for plain prose).
-  - Demote misclassified dialogue, quotes, prose, or in-world system/UI text (e.g., `【ビーム兵器の運用】`) with `to_section=false`.
-- `promote_chapters` (`page_no`, `target_text`, `chapter_title`, `reason`): Promote missing `printed_toc` chapters using exact TOC title (`target_text` = line prefix, or `""` for new/illustration).
-- `rename_chapters` (`page_no`, `old_title`, `new_title`, `reason`): Align mismatched or duplicate chapter titles to `printed_toc`.
-- `edit_paragraphs` (`page_no`, `para_index`, `action`: `'replace'|'delete'|'insert_before'|'insert_after'|'set_type'`, `text`, `block_type`: `'paragraph'|'chapter_heading'|'section_heading'|'divider'|'toc_title'|'toc_entry'|'scene_break'`, `reason`).
-- `set_toc_title` (`new_title`, `reason`): Only when incorrect (e.g., `'Table of Contents'` → `'目次'`); omit if already appropriate.
-- `fix_illustrations` (`page_no`, `action`: `'clear_chapter_title'|'remove'`, `chapter_title`: `""`, `reason`): Clear false `chapter_title` on normal illustrations or remove duplicate illustrations.
-- `remove_duplicate_pages` (`page_no`, `reason`): Only when duplicate pages share identical `page_fingerprint` or ≥80-char `ocr_hash`.
-
-[EXCEPTIONS_NOT_ERRORS]
-- `in_navigation=false` front-matter chapters (empty title, cover, color plates) present in `spine` but omitted from `navigation` are valid EPUB specs. EPUB3 landmarks (`Cover`, `Start of Body`, etc.) and nested h2/h3 nav items are normal.
-- Normal in-chapter illustrations lacking `chapter_title` are expected; never split them into chapters.
-- Short repeated phrases, dividers, character names, intentional repeated headings, or decorative images are not duplicate errors unless exact fingerprint / ≥80-char `ocr_hash` matches.
-
-Write issues (max 8) and all `reason` fields strictly in Korean (`한국어`)."""
+STRUCTURE_AUDIT_PROMPT = """完成した電子書籍の構造を検査し、修正可能な構造・行・見出し・目次・挿絵エラーがあれば積極的にfixesに修正指示を出力する完全権限付きの構造監査・自動修正エンジンです。
+検査項目は6点です。(1) source_pagesのページ番号とillustration_orderが原本順になっているか、(2) ページ・本文・目次・章見出し・小見出しに明らかな重複や順序逆転がないか、(3) 印刷目次の項目がchaptersの実際のタイトルと一致し、保存されたEPUBのnavigationに対応リンクが存在するか、(4) saved_epubのspineとnavigationの順序がchaptersの順序と一致しているか、(5) 印刷目次ページが誤って複数の空章（本文段落なしの連続見出し）に分割されていないか、(6) 挿絵由来の章タイトルが原本ページ順どおりに配置され前後本文の文脈と自然につながっているか確認してください。
+修正指示ルール（fixes — 全権限付与：issuesに書くだけで終わらせず、欠落章の昇格・誤見出しの降格・章名修正・段落編集・挿絵修正・重複削除のすべてを必ずfixesで直接実行して修正してください）：
+- 誤って大見出し（<title>）または区分記号（<bic>）に登録されている行を降格したい場合は、demote_headingsにpage_no・text・to_section（区分記号<bic>にするならtrue、通常の本文段落・一般文に戻すならfalse）・reasonを入れてください：
+  * **印刷目次（printed_toc / 添付目次画像）が存在する場合、印刷目次に存在しない見出し（節サブタイトル・エピソード名・単なる数字・記号だけの見出し等、独立した「あとがき」を除く）は <title> に残さず必ず demote_headings に入れてください！**（節の区切り・場面転換なら to_section=true、通常の文や誤認識なら to_section=false）。
+  * 通常の本文・会話文・引用・システム/画面表示文（例：【ビーム兵器の運用】等の作中表示や説明文）など見出しでも場面転換記号でもない行が誤って <title> や <bic> にされている場合は、遠慮なく to_section=false を指定して通常の本文段落（一般文）に戻してください。
+- 印刷目次の項目がchaptersやnavigationから漏れている場合は、該当する本文開始ページまたは挿絵ページのpage_noを特定し、promote_chaptersにpage_no・target_text（該当段落があればその先頭文字列、新規挿入や挿絵なら空文字）・chapter_title（印刷目次の正式タイトル）・reasonを入れてください。
+- 印刷目次と表記が異なる章タイトルや重複章タイトルがある場合は、rename_chaptersにpage_no・old_title・new_title・reasonを入れてください。
+- 特定ページの特定行・段落（para_index）を直接書き換え・削除・挿入・ブロック種別変更したい場合は、edit_paragraphsにpage_no・para_index・action（'replace' | 'delete' | 'insert_before' | 'insert_after' | 'set_type'）・text・block_type（'paragraph' | 'chapter_heading' | 'section_heading' | 'divider' | 'toc_title' | 'toc_entry' | 'scene_break'）・reasonを入れてください。
+- 目次章のタイトルが誤っている場合のみ（例：'Table of Contents' を '目次' に直す等。すでに '目次' で適切なら出力不要）、set_toc_titleにnew_title・reasonを入れてください。
+- 通常の挿絵ページに誤ってchapter_titleが付いて章が重複分割されている場合や重複挿絵がある場合は、fix_illustrationsにpage_no・action（'clear_chapter_title' | 'remove'）・chapter_title（空文字）・reasonを入れてください。（※通常の挿絵には絶対にchapter_titleを付与しないでください。章が二重に分割されます。）
+- 同一のfingerprintまたは80文字以上のocr_hashが完全に一致する重複ページがある場合は、削除すべき側のpage_noとreasonをremove_duplicate_pagesに入れてください。
+重要例外ルール：
+- chaptersの中でin_navigation=falseの項目（titleが空の表紙・カラー口絵・前付けチャプター等）はspineに存在してもnavigationには登録されないのが正常なEPUB仕様です。また、EPUB3のlandmarks（'Cover'、'Start of Body' 等）は標準仕様のナビゲーション要素であり異常ではありません。
+- 章の途中にある通常の挿絵ページにchapter_titleが付いていないのは正常です（chapter_titleは挿絵画像自体に印刷目次と一致する章タイトル文字が描かれている扉絵専用の属性です）。絶対に通常の挿絵を章として分割しないでください。
+- 親章のnavigation内にサブセクション（h2/h3）がネストされるのは正常なEPUB3仕様です。
+- 短い繰り返しフレーズ、区切り線、同じ登場人物名、意図的な繰り返し見出しや装飾挿絵は重複エラーではありません。テキストページの重複は同一のpage_fingerprintまたは80文字以上のocr_hashが一致する場合のみ報告・修正してください。
+根拠が明確な問題およびreasonは必ず韓国語（한국어）で記述してください（issuesは最大8件）。"""
 
 
-DUPLICATE_TOC_JUDGE_PROMPT = """[ROLE] Duplicate chapter-heading (`<title>`) arbiter.
-For each duplicate `groups` entry (e.g., repeated `「第３章」`), visually inspect every candidate's image (`PAGE <page_no>`) alongside its metadata (`page_no`, `para_index`, `type`, `text`, `lines`) and assign one `action`:
+DUPLICATE_TOC_JUDGE_PROMPT = """あなたは電子書籍の「重複章見出し（<title>）真偽判定」エンジンです。
+同じ章タイトル（例：「第３章」）が複数のページに重複して存在しています。各グループ（groups）には、重複している各候補ページ（page_no, para_index, type, text, lines）と、それぞれの原本ページ画像（PAGE <page_no>）が添付されています。
+各候補について原本ページ画像（PAGE <page_no>）を直接目視確認し、それぞれ次の3つの action のうちどれにすべきか判定してください：
 
-1. `"keep"`: Printed/drawn visibly as an authentic, standalone chapter heading or splash title page. Normally keep exactly 1 genuine candidate per group.
-2. `"demote"`: The text physically appears on the page, but only as an in-text mention, dialogue, normal illustration caption, or a valid **printed TOC page entry** (strips `<title>`/chapter status while preserving text). Never `"delete"` valid TOC page entries.
-3. `"delete"`: The heading text is completely absent from the image (hallucination or erroneous prior insertion); delete the row entirely.
+1. "keep"（維持・正規の章開始として確定）：
+   - 原本ページ画像（PAGE <page_no>）に、その章タイトルが**正規の章見出し・扉絵として実際に大きく/独立して印刷・描画されている**場合（例：p242 の画像上に「◆第３章」が実際に印刷されている）。
+   - 各重複グループにつき、原則として本物の1ページだけを "keep" にしてください。
+2. "demote"（하강・일반 문단/일반 삽화로 내림）：
+   - 原本ページ画像にその文字列自体は印刷されているが、章の開始見出しではなく**本文・会話文中の言及、または通常の挿絵キャプション**にすぎない場合（文字列は残し、<title> タグ・章見出し属性だけを外します）。
+3. "delete"（삭제・오인식/오삽입된 가짜 행 완전 삭제）：
+   - 原本ページ画像（PAGE <page_no>）を確認した結果、**その章タイトル文字列自体が画像上にまったく印刷されていない**（過去の誤挿入やOCRハルシネーションで混入した偽の行である）場合。
+   - 印刷された目次ページ（章タイトル一覧が並ぶページ）にある正規の項目は絶対に "delete" にせず、必ず "demote" にして目次データとして保持してください。
 
-Write `reason` concisely in Korean (`한국어`).
+- reason は韓国語（한국어）で簡潔に記述してください（例：이미지 상단에 '◆第３章'이 실제로 인쇄된 진짜 장 시작 / 이미지에 '第３章' 문구가 전혀 없어 오삽입 행 삭제）。
 DATA:
 """
 
 
-MISSING_TOC_CHECK_AND_PAGE_PROMPT = """[ROLE] Missing chapter-heading verifier and printed page-number (folio/nombre) reader.
-Inspect `PAGE <page_no>` (OCR data if present + full image) and `HEADER <page_no>` (cropped top margin if present) to perform 2 tasks:
-
-1. **Heading Verification**: Check whether `target_title` is visibly printed/drawn as a chapter-start heading on `PAGE <page_no>`.
-  - Present: `found=true`. For `type='text'` (with `lines`), emit minimal `commands` (`plus`/`replace` only; forbid `minus`/`sum`/`change` and full rewrites), `para_index`, `need_full_reocr=false`, `paragraphs=[]`. For `type='illustration'`, set `commands=[]`, `paragraphs=[]`, `need_full_reocr=false`, `para_index=0`.
-  - Absent (never guess from context/scene breaks): `found=false`, `commands=[]`, `paragraphs=[]`, `para_index=0`.
-2. **Printed Page Number**: Read the printed folio (`アラビア数字` or `漢数字`) from `HEADER <page_no>` or top/bottom margins of `PAGE <page_no>` as integer `printed_page_no`. Return `null` if absent or illegible.
-
-Write `reason` strictly in Korean (`한국어`).
+MISSING_TOC_CHECK_AND_PAGE_PROMPT = """あなたは電子書籍の欠落章見出し確認およびページ番号読み取りエンジンです。
+対象ページ（PAGE <page_no>）のOCR情報（存在する場合）およびページ原本画像、さらに上端余白（ノンブル・柱）の切り抜き画像（HEADER <page_no>、存在する場合）を確認し、次の2点を行ってください。
+1. 【章見出しの存在確認】指定された chapter_title（target_title）が、このページ（PAGE <page_no>）に「章の開始見出しとして実際に印刷・描画されているか」を確認してください。
+   - 存在する場合：found=true とし、既存テキストページ（type='text'、linesあり）なら commands（plus または replace のみ使用、minus/sum/change・全文書き直しは厳禁）と para_index を返し、need_full_reocr=false, paragraphs=[] にしてください。type='illustration' の扉絵なら commands=[], paragraphs=[], need_full_reocr=false, para_index=0 としてください。
+   - 存在しない場合（本文の文脈・場面転換だけの推測は絶対禁止）：found=false, commands=[], paragraphs=[], para_index=0 としてください。
+2. 【印刷ページ番号の読み取り】HEADER <page_no>（上端切り抜き画像）または PAGE <page_no> の上端・下端に記載されている「印刷されたページ番号（ノンブル、アラビア数字・漢数字を含む）」を読み取り、整数 printed_page_no として返してください。ページ番号が記載されていない（扉絵・挿絵・白紙・判読不能など）場合は printed_page_no=null としてください。
+reasonは必ず韓国語（한국어）で記述してください。
 """
 
 
-TOC_PAGE_NUMBERS_PROMPT = """[ROLE] TOC printed page-number (folio/nombre) extractor.
-Inspect the attached printed TOC page image(s). For each entry in `titles`, extract its listed starting page number as integer `printed_page_no` (`null` if missing or illegible). Return every title string identically to the input.
+TOC_PAGE_NUMBERS_PROMPT = """あなたは印刷された目次ページ画像から各章タイトルに対応する「印刷ページ番号（ノンブル）」を読み取るエンジンです。
+添付された目次ページ画像を確認し、指定された各タイトル（titles）について、目次に記載されている開始ページ番号を整数（printed_page_no）で返してください。記載がない・判読できない場合は null にしてください。タイトル文字列は入力と完全一致のまま返してください。
 """
