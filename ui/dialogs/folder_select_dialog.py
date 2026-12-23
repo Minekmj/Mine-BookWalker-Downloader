@@ -1,4 +1,4 @@
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 import re
 from typing import Dict, List, Optional, Set, Tuple
@@ -26,21 +26,6 @@ from core.config.paths import DIR_EPUB, DIR_OUT, OUT_ROOT
 from core.vision.cover_extractor import optimize_folder_preset
 from core.vision.image_utils import list_images_in_folder, natural_sort_key
 
-_ACTIVE_WORKERS: Set[QThread] = set()
-
-
-def _track_worker(worker: QThread):
-    _ACTIVE_WORKERS.add(worker)
-
-    def _release(w=worker):
-        _ACTIVE_WORKERS.discard(w)
-        try:
-            if isValid(w):
-                w.deleteLater()
-        except RuntimeError:
-            pass
-
-    worker.finished.connect(_release)
 _BRACKET_TAG_RE = re.compile(r"[\[\(【（][^\]\)】）]{0,48}[\]\)】）]")
 _SUBTITLE_SPLIT_RE = re.compile(r"[\s\u3000]+|(?:[:：―─━~～|]+)")
 _VOL_TOKEN_RE = re.compile(
@@ -532,32 +517,19 @@ class FolderCoverScanWorker(QThread):
                 self.progress.emit(self._request_id, idx + 1, total)
         else:
             done = 0
-            executor = ThreadPoolExecutor(max_workers=self._max_workers)
-            cancelled = False
-            try:
-                pending = {executor.submit(self._process_one, folder) for folder in self._folders}
-                while pending:
+            with ThreadPoolExecutor(max_workers=self._max_workers) as executor:
+                futures = [executor.submit(self._process_one, folder) for folder in self._folders]
+                for future in as_completed(futures):
                     if self._cancelled:
-                        cancelled = True
                         executor.shutdown(wait=False, cancel_futures=True)
                         return
-                    done_set, pending = wait(pending, timeout=0.05, return_when=FIRST_COMPLETED)
-                    for future in done_set:
-                        if self._cancelled:
-                            cancelled = True
-                            executor.shutdown(wait=False, cancel_futures=True)
-                            return
-                        f_str, qimg, preset = future.result()
-                        if self._cancelled:
-                            cancelled = True
-                            executor.shutdown(wait=False, cancel_futures=True)
-                            return
-                        done += 1
-                        self.cover_ready.emit(self._request_id, f_str, qimg, preset)
-                        self.progress.emit(self._request_id, done, total)
-            finally:
-                if not cancelled:
-                    executor.shutdown(wait=True)
+                    f_str, qimg, preset = future.result()
+                    if self._cancelled:
+                        executor.shutdown(wait=False, cancel_futures=True)
+                        return
+                    done += 1
+                    self.cover_ready.emit(self._request_id, f_str, qimg, preset)
+                    self.progress.emit(self._request_id, done, total)
 
         if not self._cancelled:
             self.scan_finished.emit(self._request_id)
@@ -815,7 +787,6 @@ class FolderSelectDialog(QDialog):
         bottom_bar.addWidget(self.btn_select)
         root.addLayout(bottom_bar)
 
-        self.finished.connect(self._stop_worker)
         self._populate_folders()
 
     def _play_fade_transition(self):
@@ -863,9 +834,9 @@ class FolderSelectDialog(QDialog):
         req_id = self._req_id
         self.lbl_status.setText("폴더 및 완료 상태 확인 중…")
 
-        dw = FolderDiscoverWorker(req_id, self._download_dir, self._epub_dir, parent=None)
+        dw = FolderDiscoverWorker(req_id, self._download_dir, self._epub_dir, parent=self)
         dw.discovered.connect(self._on_folders_discovered)
-        _track_worker(dw)
+        dw.finished.connect(dw.deleteLater)
         self._discover_worker = dw
         dw.start()
 
@@ -903,12 +874,12 @@ class FolderSelectDialog(QDialog):
             max_workers=max(1, int(self._adv.get("preview_workers", 2))),
             thumb_w=FolderCoverCard.THUMB_W,
             thumb_h=FolderCoverCard.THUMB_H,
-            parent=None,
+            parent=self,
         )
         worker.cover_ready.connect(self._on_cover_ready)
         worker.progress.connect(self._on_scan_progress)
         worker.scan_finished.connect(self._on_scan_finished)
-        _track_worker(worker)
+        worker.finished.connect(worker.deleteLater)
         self._worker = worker
         worker.start()
 
@@ -1116,37 +1087,22 @@ class FolderSelectDialog(QDialog):
         super().resizeEvent(event)
         self._relayout_grid(force=False)
 
-    def _stop_worker(self, *args):
+    def _stop_worker(self):
         self._req_id += 1
-        try:
-            self.scroll_area.stop_smooth_scroll()
-        except RuntimeError:
-            pass
-        try:
-            self._fade_anim.stop()
-        except RuntimeError:
-            pass
+        self.scroll_area.stop_smooth_scroll()
+        self._fade_anim.stop()
         for attr in ("_discover_worker", "_worker"):
             w = getattr(self, attr, None)
             setattr(self, attr, None)
-            if w is None:
-                continue
-            try:
-                if not isValid(w):
-                    continue
-                for sig_name in ("discovered", "cover_ready", "progress", "scan_finished"):
-                    sig = getattr(w, sig_name, None)
-                    if sig is not None:
-                        try:
-                            sig.disconnect()
-                        except (TypeError, RuntimeError):
-                            pass
-                if hasattr(w, "cancel"):
-                    w.cancel()
-                w.quit()
-                w.wait(500)
-            except RuntimeError:
-                pass
+            if w is not None:
+                try:
+                    if isValid(w):
+                        if hasattr(w, "cancel"):
+                            w.cancel()
+                        w.quit()
+                        w.wait(500)
+                except RuntimeError:
+                    pass
 
     def accept(self):
         self._stop_worker()

@@ -153,10 +153,6 @@ def fast_should_skip_trim_hollow_rect(
     if 1.0 - (kw * kh) / float(w * h) < 0.60:
         return False
     rgb = ensure_rgb(img)
-    top_h = max(1, int(round(h * 0.05)))
-    top_strip = np.asarray(rgb.crop((0, 0, w, top_h)))
-    if not bool(np.all(np.min(top_strip, axis=2) >= int(white_threshold))):
-        return False
     if c_margins is not None and hasattr(c_margins, "should_skip_trim_hollow_rect"):
         try:
             return bool(

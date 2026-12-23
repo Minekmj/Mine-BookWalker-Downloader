@@ -241,7 +241,15 @@ def merge_page_continuations(entries: List[Dict]) -> List[Dict]:
     for entry in ordered:
         if entry.get("type") != "text":
             continue
-        paragraphs = merge_consecutive_special_paragraphs(entry.get("paragraphs", []))
+        raw_paras = list(entry.get("paragraphs", []))
+        if any(p.reading_order >= 0 for p in raw_paras):
+            raw_paras = [
+                p for _, p in sorted(
+                    enumerate(raw_paras),
+                    key=lambda pair: (pair[1].reading_order if pair[1].reading_order >= 0 else pair[0], pair[0]),
+                )
+            ]
+        paragraphs = merge_consecutive_special_paragraphs(raw_paras)
         entry["paragraphs"] = paragraphs
         for paragraph in paragraphs:
             actual_scene_break = is_scene_break_text(paragraph.plain_text)
@@ -261,25 +269,20 @@ def merge_page_continuations(entries: List[Dict]) -> List[Dict]:
             paragraph.reading_order = index
     previous_entry = None
     for entry in ordered:
-        if entry.get("type") != "text" or previous_entry is None or previous_entry.get("type") != "text":
-            previous_entry = entry
+        if entry.get("type") != "text":
             continue
-        if int(entry.get("page_no", 0)) != int(previous_entry.get("page_no", 0)) + 1:
-            previous_entry = entry
-            continue
-        previous_paragraphs = previous_entry.get("paragraphs", [])
         current_paragraphs = entry.get("paragraphs", [])
-        if not previous_paragraphs or not current_paragraphs:
-            previous_entry = entry
+        if not current_paragraphs:
             continue
-        left = previous_paragraphs[-1]
-        right = current_paragraphs[0]
-        if _can_join(left, right):
-            _merge_pair(left, right)
-            current_paragraphs.pop(0)
-            left.reading_order = max(0, int(left.reading_order))
-            for index, paragraph in enumerate(current_paragraphs):
-                paragraph.reading_order = index
+        if previous_entry is not None:
+            previous_paragraphs = previous_entry.get("paragraphs", [])
+            if previous_paragraphs and _can_join(previous_paragraphs[-1], current_paragraphs[0]):
+                _merge_pair(previous_paragraphs[-1], current_paragraphs[0])
+                current_paragraphs.pop(0)
+                for index, paragraph in enumerate(current_paragraphs):
+                    paragraph.reading_order = index
+                if not current_paragraphs:
+                    continue
         previous_entry = entry
     _repair_unmatched_closing_quotes(ordered)
     return ordered

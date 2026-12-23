@@ -59,13 +59,13 @@ class ContentReviewMixin:
         checks_text = " / ".join(check_names.get(item, item) for item in checks)
         extra_tag_rules = []
         if "ruby" in checks:
-            extra_tag_rules.append("※ 【ルビコマンド有効】漢字に小さく振られた読み・当て字・カタカナルビがあれば ruby コマンド({\"func\": \"ruby\", \"A\": \"親文字\", \"B\": \"ルビ\", \"C\": 1})で付与し、誤ったルビは del_ruby コマンド({\"func\": \"del_ruby\", \"A\": \"親文字\", \"C\": 1})で削除してください。")
+            extra_tag_rules.append("※ 【ルビコマンド有効】既存の <r>...<p>...</p></r> タグは絶対に削除・解除（del_ruby）しないでください。未付与で漢字に小さく振られた読み・当て字・カタカナルビがある場合のみ ruby コマンド({\"func\": \"ruby\", \"A\": \"親文字\", \"B\": \"ルビ\", \"C\": 1})で付与してください。")
         else:
-            extra_tag_rules.append("※ 【ルビコマンド無効】ruby / del_ruby コマンドは出力しないでください。")
+            extra_tag_rules.append("※ 【ルビコマンド無効】ruby / del_ruby コマンドは出力しないでください。既存の <r>...<p>...</p></r> タグはそのまま維持してください。")
         if "strong" in checks:
-            extra_tag_rules.append("※ 【太字コマンド有効】周囲の本文より線幅・濃度が明らかに太い強調フレーズ全体があれば strong コマンド({\"func\": \"strong\", \"A\": \"対象文字列\", \"C\": 1})で付与し、誤った太字（画数が多いだけの通常漢字等）は del_strong コマンド({\"func\": \"del_strong\", \"A\": \"対象文字列\", \"C\": 1})で削除してください。")
+            extra_tag_rules.append("※ 【太字コマンド有効】既存の <b>...</b> タグは絶対に削除・解除（del_strong）しないでください。未付与で周囲の本文より線幅・濃度が明らかに太い強調フレーズ全体がある場合のみ strong コマンド({\"func\": \"strong\", \"A\": \"対象文字列\", \"C\": 1})で付与してください。")
         else:
-            extra_tag_rules.append("※ 【太字コマンド無効】strong / del_strong コマンドは出力しないでください。")
+            extra_tag_rules.append("※ 【太字コマンド無効】strong / del_strong コマンドは出力しないでください。既存の <b>...</b> タグはそのまま維持してください。")
         prompt = self._extra_prompt("prompt_extra_content_review") + CONTENT_REVIEW_PROMPT_TEMPLATE.format(checks_text=checks_text) + "\n" + "\n".join(extra_tag_rules) + "\nDATA: "
         batches: List[List[Dict]] = []
         cur_batch: List[Dict] = []

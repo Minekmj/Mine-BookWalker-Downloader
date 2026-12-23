@@ -267,18 +267,8 @@ def apply_review_commands(old_text: str, commands: list, prev_page_text: str = "
             line_items = _sync_line_items(line_items, cur)
             applied_desc.append(("strong", a_str))
         elif func == "del_strong":
-            if not a_str or "\n" in a_str or "\r" in a_str:
-                errors.append(f"#{idx} del_strong: A(대상 문자열)가 비어 있거나 줄바꿈을 포함함")
-                continue
-            pat = re.compile(rf"<b>({re.escape(a_str)})</b>", re.IGNORECASE)
-            matches = list(pat.finditer(cur))
-            if len(matches) < c_idx:
-                errors.append(f"#{idx} del_strong: 원문에서 {c_idx}번째 '<b>{a_str[:24]}</b>'를 찾지 못함")
-                continue
-            m = matches[c_idx - 1]
-            cur = cur[:m.start()] + m.group(1) + cur[m.end():]
-            line_items = _sync_line_items(line_items, cur)
-            applied_desc.append(("del_strong", a_str))
+            # 자동 검수에서 기존 굵은 글자(<b>) 임의 해제 방지
+            continue
         elif func == "ruby":
             if not a_str or not b_str or "\n" in a_str or "\r" in a_str or "\n" in b_str or "\r" in b_str:
                 errors.append(f"#{idx} ruby: A(원본 글자)와 B(루비 글자)가 필요하며 줄바꿈을 포함할 수 없음")
@@ -296,18 +286,8 @@ def apply_review_commands(old_text: str, commands: list, prev_page_text: str = "
             line_items = _sync_line_items(line_items, cur)
             applied_desc.append(("ruby", a_str, b_str))
         elif func == "del_ruby":
-            if not a_str or "\n" in a_str or "\r" in a_str:
-                errors.append(f"#{idx} del_ruby: A(원본 글자)가 비어 있거나 줄바꿈을 포함함")
-                continue
-            pat = re.compile(rf"<r>({re.escape(a_str)})<p>[^<>]*</p></r>", re.IGNORECASE)
-            matches = list(pat.finditer(cur))
-            if len(matches) < c_idx:
-                errors.append(f"#{idx} del_ruby: 원문에서 {c_idx}번째 '<r>{a_str[:24]}<p>...</p></r>'를 찾지 못함")
-                continue
-            m = matches[c_idx - 1]
-            cur = cur[:m.start()] + m.group(1) + cur[m.end():]
-            line_items = _sync_line_items(line_items, cur)
-            applied_desc.append(("del_ruby", a_str))
+            # 자동 검수에서 기존 루비(<r>...<p>...</p></r>) 임의 해제 방지
+            continue
         elif func == "sum":
             a_id = _norm_line_id(a_str)
             b_id = _norm_line_id(b_str)

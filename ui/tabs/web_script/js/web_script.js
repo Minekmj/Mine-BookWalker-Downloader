@@ -837,19 +837,12 @@
     return dialog && getComputedStyle(dialog).display === "block";
   }
   async function waitForNetworkIdle() {
-    const minWaitMs = Math.max(0, Number(CONFIG.MIN_WAIT_MS) || 0);
-    const idleWaitMs = Math.max(0, Number(CONFIG.IDLE_MS) || 0);
-    const maxWaitMs = Math.max(CONFIG.MAX_WAIT_MS, minWaitMs + idleWaitMs + 2000);
     const start = Date.now();
-    if (minWaitMs > 0 && isRunning && !forceCaptureRequested && !forceMoveRequested) {
-      await sleep(minWaitMs);
-    }
+    await sleep(CONFIG.MIN_WAIT_MS);
     while (isRunning && !forceCaptureRequested && !forceMoveRequested) {
       const now = Date.now();
-      const minDone = (now - start) >= minWaitMs;
-      const netQuiet = (now - lastNetworkTime) >= idleWaitMs;
-      if (minDone && netQuiet) return true;
-      if (now - start >= maxWaitMs) return true;
+      if (now - lastNetworkTime >= CONFIG.IDLE_MS) return true;
+      if (now - start >= CONFIG.MAX_WAIT_MS) return true;
       await sleep(CONFIG.POLL_INTERVAL_MS);
     }
     return isRunning;
@@ -1026,23 +1019,18 @@
       return hashes.length ? hashes.join("|") : null;
     }
     async function waitForScrollSliceReady(prevHash, requireDiff) {
-      const minWaitMs = Math.max(0, Number(CONFIG.MIN_WAIT_MS) || 0);
-      const idleWaitMs = Math.max(0, Number(CONFIG.IDLE_MS) || 0);
-      const moveWaitMs = Math.max(CONFIG.MOVE_WAIT_MS, minWaitMs + idleWaitMs + 2000);
       const start = Date.now();
       let candidate = null;
       let candidateSince = 0;
       let stableCount = 0;
-      while (isRunning && !forceCaptureRequested && !forceMoveRequested && Date.now() - start < moveWaitMs) {
+      while (isRunning && !forceCaptureRequested && !forceMoveRequested && Date.now() - start < CONFIG.MOVE_WAIT_MS) {
         const curHash = getViewportSliceHash(vpRect);
         const now = Date.now();
         const diffOk = !requireDiff || prevHash === null || curHash !== prevHash;
-        const minDone = (now - start) >= minWaitMs;
-        const netQuiet = (now - lastNetworkTime) >= idleWaitMs;
         if (curHash && diffOk) {
           if (curHash === candidate) {
             stableCount++;
-            if (minDone && netQuiet && stableCount >= CONFIG.IMAGE_STABLE_COUNT && now - candidateSince >= CONFIG.MIN_CANVAS_STABLE_MS) {
+            if (stableCount >= CONFIG.IMAGE_STABLE_COUNT && now - candidateSince >= CONFIG.MIN_CANVAS_STABLE_MS) {
               return curHash;
             }
           } else {
@@ -1158,27 +1146,22 @@
     return signatures.join("|");
   }
   async function waitForCanvasStable(previousSignature, previousCounter, requireChange) {
-    const minWaitMs = Math.max(0, Number(CONFIG.MIN_WAIT_MS) || 0);
-    const idleWaitMs = Math.max(0, Number(CONFIG.IDLE_MS) || 0);
-    const moveWaitMs = Math.max(CONFIG.MOVE_WAIT_MS, minWaitMs + idleWaitMs + 2000);
-    const maxWaitMs = Math.max(CONFIG.MAX_WAIT_MS, minWaitMs + idleWaitMs + 2000);
     const start = Date.now();
-    if (minWaitMs > 0 && isRunning && !forceCaptureRequested && !forceMoveRequested) {
-      await sleep(minWaitMs);
-    }
     let candidate = null;
     let candidateSince = 0;
     let stableCount = 0;
-    while (isRunning && !forceCaptureRequested && !forceMoveRequested && Date.now() - start < moveWaitMs) {
+    while (isRunning && !forceCaptureRequested && !forceMoveRequested && Date.now() - start < CONFIG.MOVE_WAIT_MS) {
       if (isEndOfBook()) return null;
       const currentCounter = getPageCounter();
       const counterChanged = !!(previousCounter && currentCounter && currentCounter.current !== previousCounter.current);
       const current = await getCanvasSignature();
       const now = Date.now();
       const changedEnough = !requireChange || (previousSignature === null) || counterChanged || (current !== previousSignature);
-      const minWaitDone = (now - start) >= minWaitMs;
-      const netQuiet = (now - lastNetworkTime >= idleWaitMs) || (now - start >= maxWaitMs);
-      if (current && changedEnough && minWaitDone && netQuiet) {
+      const quietTarget = (current && candidate === current && counterChanged)
+        ? Math.min(CONFIG.IDLE_MS, 250)
+        : CONFIG.IDLE_MS;
+      const netQuiet = (now - lastNetworkTime >= quietTarget) || (now - start >= CONFIG.MAX_WAIT_MS);
+      if (current && changedEnough && netQuiet) {
         if (current === candidate) {
           stableCount++;
           if (stableCount >= CONFIG.IMAGE_STABLE_COUNT && now - candidateSince >= CONFIG.MIN_CANVAS_STABLE_MS) {
@@ -1327,13 +1310,11 @@
     panel.style.display = "none";
     overlay.classList.add("locked");
     recOverlay.style.display = "flex";
-    lastNetworkTime = Date.now();
     pageNum = CONFIG.START_PAGE;
     let screenIndex = 1;
     let previousSignature = null;
     let previousCounter = null;
-    const savedSigs = new Set();
-    const savedHashes = new Set();
+    let lastSavedSig = null;
     let emptyWaitStart = null;
     const pendingUploads = new Set();
     let uploadError = null;
@@ -1422,21 +1403,14 @@
           const imgHash = fastCanvasHash(canvas);
           if (!forced && !imgHash) continue;
           const fullSig = imgHash ? `${canvas.width}x${canvas.height}:${imgHash}` : null;
-          if (!forced && fullSig && savedSigs.has(fullSig)) {
+          if (!forced && fullSig && fullSig === lastSavedSig) {
             setStatus(`중복 이미지 건너뜀 (${pageNum - 1}장)`);
             continue;
           }
           const blob = await canvasToBlob(canvas);
           if (!blob || (!forced && blob.size < 2000)) continue;
-          const fileHash = await sha256(blob);
-          if (!forced && savedHashes.has(fileHash)) {
-            if (fullSig) savedSigs.add(fullSig);
-            setStatus(`중복 이미지 건너뜀 (${pageNum - 1}장)`);
-            continue;
-          }
           await enqueueUpload(`p${pageNum}.png`, blob);
-          if (fullSig) savedSigs.add(fullSig);
-          savedHashes.add(fileHash);
+          if (fullSig) lastSavedSig = fullSig;
           savedAny = true;
           pageNum++;
         }
@@ -1460,7 +1434,7 @@
           setStatus(`이동 중 (${pageNum - 1}장)`);
           lastNetworkTime = Date.now();
           await advancePage(previousCounter);
-          await sleep(Math.max(CONFIG.AFTER_CLICK_MS, Number(CONFIG.MIN_WAIT_MS) || 0));
+          await sleep(CONFIG.AFTER_CLICK_MS);
         }
       }
       if (pendingUploads.size > 0) {

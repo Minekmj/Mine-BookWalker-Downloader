@@ -150,7 +150,7 @@ def export_light_novel(output_dir: Path, book_name: str, entries: List[Dict], ep
         if _ne.get("type") == "text":
             _ne["paragraphs"] = [OCRParagraph.from_dict(p.to_dict()) for p in (_e.get("paragraphs") or [])]
         cloned.append(_ne)
-    entries = deduplicate_entries(merge_page_continuations(cloned))
+    entries = merge_page_continuations(deduplicate_entries(cloned))
     cfg = design or EpubDesignConfig()
     chapters = organize_entries_to_chapters(entries, cfg.scene_break_style)
     epub_out = None

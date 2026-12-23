@@ -62,19 +62,11 @@ def should_auto_skip_trim(part: SplitPart, params: dict) -> bool:
             img = load_image_rgb(img_path)
         except Exception:
             return False
-    work = img.convert("RGB")
-    if params.get("crop_illustrations", False) and params.get("remove_text_header", True) and not getattr(part, "header_cut_applied", False):
-        work = cut_header(
-            work,
-            float(params.get("header_top_pct", 3.0)),
-            str(params.get("header_cut_mode", "auto")),
-            True,
-        )
     wt = int(params.get("white_threshold", 240))
-    bounds = fast_trim_bounds(work, white_threshold=wt, padding=int(params.get("trim_padding", 1)))
-    if bounds == (0, 0, work.width, work.height):
+    bounds = fast_trim_bounds(img, white_threshold=wt, padding=int(params.get("trim_padding", 1)))
+    if bounds == (0, 0, img.width, img.height):
         return False
-    return fast_should_skip_trim_hollow_rect(work, bounds, white_threshold=wt)
+    return fast_should_skip_trim_hollow_rect(img, bounds, white_threshold=wt)
 
 
 def default_illust_trim_enabled(part: SplitPart, params: dict) -> bool:
