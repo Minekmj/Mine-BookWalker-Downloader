@@ -267,7 +267,6 @@ def apply_review_commands(old_text: str, commands: list, prev_page_text: str = "
             line_items = _sync_line_items(line_items, cur)
             applied_desc.append(("strong", a_str))
         elif func == "del_strong":
-            # 자동 검수에서 기존 굵은 글자(<b>) 임의 해제 방지
             continue
         elif func == "ruby":
             if not a_str or not b_str or "\n" in a_str or "\r" in a_str or "\n" in b_str or "\r" in b_str:
@@ -286,7 +285,6 @@ def apply_review_commands(old_text: str, commands: list, prev_page_text: str = "
             line_items = _sync_line_items(line_items, cur)
             applied_desc.append(("ruby", a_str, b_str))
         elif func == "del_ruby":
-            # 자동 검수에서 기존 루비(<r>...<p>...</p></r>) 임의 해제 방지
             continue
         elif func == "sum":
             a_id = _norm_line_id(a_str)

@@ -158,7 +158,7 @@ def _shave_residual_white_edges(
         limit = min(max_shave, h - 10)
         if limit > 0:
             ratios = np.mean(is_white[:limit, x1:x2], axis=1)
-            non_w = np.flatnonzero(ratios < 0.975)
+            non_w = np.flatnonzero(ratios < 0.985)
             y1 += int(non_w[0]) if non_w.size else limit
     if trim_bottom:
         limit = min(max_shave, (y2 - y1) - 10)
@@ -224,6 +224,7 @@ def trim_white_margins(
             trim_left=trim_left,
             trim_right=trim_right,
             white_threshold=white_threshold,
+            max_shave=max(24, out.height // 4),
         )
 
     ex = max(0, int(extra_px))

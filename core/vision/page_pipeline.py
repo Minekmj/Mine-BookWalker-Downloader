@@ -100,6 +100,24 @@ def render_illustration_image(
         if bounds != (0, 0, image.width, image.height) and fast_should_skip_trim_hollow_rect(image, bounds, white_threshold=wt):
             should_trim = False
     if should_trim:
+        if params.get("crop_illustrations", False) and params.get("remove_text_header", True):
+            image = cut_header(
+                image,
+                float(params.get("header_top_pct", 3.0)),
+                str(params.get("header_cut_mode", "auto")),
+                True,
+            )
+        image = trim_white_margins(
+            image,
+            trim_top=bool(params.get("trim_top", True)),
+            trim_bottom=bool(params.get("trim_bottom", True)),
+            trim_left=bool(params.get("trim_left", True)),
+            trim_right=bool(params.get("trim_right", True)),
+            white_threshold=int(params.get("white_threshold", 240)),
+            padding=0,
+            extra_px=int(params.get("trim_extra_px", 0)),
+            auto_guard=bool(params.get("trim_auto_guard", True)),
+        )
         image = crop_illustration_bounds(image)
         image = trim_white_margins(
             image,
@@ -108,9 +126,9 @@ def render_illustration_image(
             trim_left=bool(params.get("trim_left", True)),
             trim_right=bool(params.get("trim_right", True)),
             white_threshold=int(params.get("white_threshold", 240)),
-            padding=int(params.get("trim_padding", 1)),
-            extra_px=int(params.get("trim_extra_px", 0)),
-            auto_guard=bool(params.get("trim_auto_guard", True)),
+            padding=0,
+            extra_px=0,
+            auto_guard=False,
         )
     if side_crop and len(side_crop) == 2:
         image = crop_side_pct(image, float(side_crop[0]), float(side_crop[1]))

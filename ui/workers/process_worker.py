@@ -368,10 +368,10 @@ class ProcessWorker(EntryMixin, NovelMixin, ReviewMixin, QThread):
         side_crop=None,
         side_crop_applied: bool = False,
     ):
-        if self.opts.mode == "manga" or side_crop_applied:
+        if self.opts.mode == "manga":
             return raw_image.convert("RGB")
-        part = SplitPart(raw_image, "", True, "", header_cut_applied=header_cut_applied, is_mini_illust=is_mini_illust)
-        return render_illustration_image(part, self._pipeline_params(), trim_override=trim_override, side_crop=side_crop)
+        part = SplitPart(raw_image, "", True, "", header_cut_applied=header_cut_applied, is_mini_illust=is_mini_illust, side_crop_applied=side_crop_applied)
+        return render_illustration_image(part, self._pipeline_params(), trim_override=trim_override, side_crop=(None if side_crop_applied else side_crop))
 
     def _run_manga(self, expanded_parts: List[tuple], workers: int):
         page_paths = [
