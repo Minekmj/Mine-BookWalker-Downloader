@@ -18,6 +18,9 @@
     IMAGE_STABLE_COUNT: 2,
     MIN_CANVAS_STABLE_MS: 100,
     MAX_INFLIGHT_UPLOADS: 4,
+    WIDE_ILLUST: @@WIDE_ILLUST@@,
+    WIDE_ILLUST_MIN_RUN_PX: 20,
+    WIDE_ILLUST_WHITE_THRESHOLD: 240,
   };
   const DEFAULT_CROP = { top: 0, bottom: 0, left: 0, right: 0 };
   const MODE_CROPS = {
@@ -859,26 +862,104 @@
   function hasCrop() {
     return CROP.top > 0 || CROP.bottom > 0 || CROP.left > 0 || CROP.right > 0;
   }
+  function hasVerticalNonWhiteRun(canvas, x, minRun = 20, whiteThreshold = 240) {
+    const w = canvas.width;
+    const h = canvas.height;
+    if (w < 2 || h < minRun) return false;
+    const sx = Math.max(0, Math.min(w - 1, Math.round(x)));
+    const probe = document.createElement("canvas");
+    probe.width = 1;
+    probe.height = h;
+    const ctx = probe.getContext("2d", { willReadFrequently: true });
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(canvas, sx, 0, 1, h, 0, 0, 1, h);
+    let data;
+    try {
+      data = ctx.getImageData(0, 0, 1, h).data;
+    } catch {
+      return false;
+    }
+    let run = 0;
+    for (let y = 0; y < h; y++) {
+      const idx = y * 4;
+      const r = data[idx], g = data[idx + 1], b = data[idx + 2], a = data[idx + 3];
+      const isNonWhite = a >= 20 && (r < whiteThreshold || g < whiteThreshold || b < whiteThreshold);
+      if (isNonWhite) {
+        run++;
+        if (run >= minRun) return true;
+      } else {
+        run = 0;
+      }
+    }
+    return false;
+  }
+  function shouldUncropWideIllustration(rawCanvases) {
+    if (!CONFIG.WIDE_ILLUST) return false;
+    if (CROP.left <= 0 && CROP.right <= 0) return false;
+    if (!rawCanvases.length) return false;
+    const minRun = CONFIG.WIDE_ILLUST_MIN_RUN_PX || 20;
+    const whiteThreshold = CONFIG.WIDE_ILLUST_WHITE_THRESHOLD || 240;
+    if (rawCanvases.length === 1) {
+      const single = rawCanvases[0];
+      const w = single.width;
+      if (CROP.left > 0) {
+        const leftX = Math.max(0, Math.round(w * CROP.left / 100) - 1);
+        if (hasVerticalNonWhiteRun(single, leftX, minRun, whiteThreshold)) return true;
+      }
+      if (CROP.right > 0) {
+        const rightX = Math.min(w - 1, Math.round(w * (1 - CROP.right / 100)));
+        if (hasVerticalNonWhiteRun(single, rightX, minRun, whiteThreshold)) return true;
+      }
+      return false;
+    }
+    const union = getCanvasesUnionRect();
+    if (!union || union.width <= 0) return false;
+    const keepLeft = union.left + union.width * CROP.left / 100;
+    const keepRight = union.right - union.width * CROP.right / 100;
+    for (const c of rawCanvases) {
+      const r = c.getBoundingClientRect();
+      if (r.width <= 0) continue;
+      const scaleX = c.width / r.width;
+      if (CROP.left > 0 && keepLeft > r.left && keepLeft < r.right) {
+        const leftX = Math.max(0, Math.round((keepLeft - r.left) * scaleX) - 1);
+        if (hasVerticalNonWhiteRun(c, leftX, minRun, whiteThreshold)) return true;
+      }
+      if (CROP.right > 0 && keepRight > r.left && keepRight < r.right) {
+        const rightX = Math.min(c.width - 1, Math.round((keepRight - r.left) * scaleX));
+        if (hasVerticalNonWhiteRun(c, rightX, minRun, whiteThreshold)) return true;
+      }
+    }
+    return false;
+  }
   function buildTargetCanvases(rawCanvases) {
     if (!rawCanvases.length) return [];
     if (!hasCrop()) return rawCanvases;
+    const wideDetected = shouldUncropWideIllustration(rawCanvases);
+    if (wideDetected) {
+      setStatus(`가로 긴 삽화 감지 - 전체 폭 캡처 (${pageNum - 1}장)`);
+    }
+    const effLeft = wideDetected ? 0 : CROP.left;
+    const effRight = wideDetected ? 0 : CROP.right;
+    const effTop = CROP.top;
+    const effBottom = CROP.bottom;
+    if (effTop <= 0 && effBottom <= 0 && effLeft <= 0 && effRight <= 0) return rawCanvases;
     if (rawCanvases.length === 1) {
       const single = rawCanvases[0];
       const w = single.width, h = single.height;
-      const x1 = Math.round(w * CROP.left / 100);
-      const x2 = Math.round(w * (1 - CROP.right / 100));
-      const y1 = Math.round(h * CROP.top / 100);
-      const y2 = Math.round(h * (1 - CROP.bottom / 100));
+      const x1 = Math.round(w * effLeft / 100);
+      const x2 = Math.round(w * (1 - effRight / 100));
+      const y1 = Math.round(h * effTop / 100);
+      const y2 = Math.round(h * (1 - effBottom / 100));
       const sw = x2 - x1, sh = y2 - y1;
       if (sw < 5 || sh < 5) return [];
       return [extractSubCanvas(single, x1, y1, sw, sh)];
     }
     const union = getCanvasesUnionRect();
     if (!union) return rawCanvases;
-    const keepLeft = union.left + union.width * CROP.left / 100;
-    const keepRight = union.right - union.width * CROP.right / 100;
-    const keepTop = union.top + union.height * CROP.top / 100;
-    const keepBottom = union.bottom - union.height * CROP.bottom / 100;
+    const keepLeft = union.left + union.width * effLeft / 100;
+    const keepRight = union.right - union.width * effRight / 100;
+    const keepTop = union.top + union.height * effTop / 100;
+    const keepBottom = union.bottom - union.height * effBottom / 100;
     const out = [];
     for (const c of rawCanvases) {
       const r = c.getBoundingClientRect();

@@ -11,15 +11,26 @@ def fast_is_blank(img: Image.Image, white_threshold: int = 248) -> bool:
     w, h = img.size
     if w <= 0 or h <= 0:
         return True
+    if white_threshold <= 0:
+        return True
+    if white_threshold > 255:
+        return False
     rgb = ensure_rgb(img)
-    if c_margins is not None:
-        try:
-            return bool(c_margins.is_blank_fast(rgb_buffer(rgb), w, h, int(white_threshold)))
-        except Exception:
-            pass
-    small = rgb.resize((64, 64), Image.Resampling.NEAREST)
-    arr = np.asarray(small)
-    return float(np.mean(np.min(arr, axis=2) < white_threshold)) < 0.002
+    arr = np.asarray(rgb)
+    core = arr[2:-2, 2:-2] if (w > 12 and h > 12) else arr
+    th = int(white_threshold)
+    mask = (core[:, :, 0] < th) | (core[:, :, 1] < th) | (core[:, :, 2] < th)
+    non_white = int(np.count_nonzero(mask))
+    if non_white <= 4:
+        return True
+    if non_white > 48:
+        return False
+    ys, xs = np.nonzero(mask)
+    span_x = int(xs.max() - xs.min()) + 1
+    span_y = int(ys.max() - ys.min()) + 1
+    if non_white <= 16 and span_x <= 6 and span_y <= 6:
+        return True
+    return False
 
 
 def fast_trim_bounds(
@@ -32,15 +43,8 @@ def fast_trim_bounds(
     if w < 10 or h < 10:
         return (0, 0, w, h)
     rgb = ensure_rgb(img)
-    if c_margins is not None:
-        try:
-            return c_margins.find_trim_bounds(
-                rgb_buffer(rgb), w, h, int(white_threshold), float(noise_ratio), int(padding)
-            )
-        except Exception:
-            pass
     arr = np.asarray(rgb)
-    wt = int(white_threshold)
+    wt = max(180, min(255, int(white_threshold)))
     non_white = (arr[:, :, 0] < wt) | (arr[:, :, 1] < wt) | (arr[:, :, 2] < wt)
     row_ratios = np.mean(non_white, axis=1)
     col_ratios = np.mean(non_white, axis=0)

@@ -1,3 +1,4 @@
+import json
 import hashlib
 
 from core.config.paths import DIR_OUT
@@ -15,6 +16,28 @@ from core.vision.image_utils import get_image_size, load_entry_image
 class StructureCheckWorkerMixin:
     def _run_final_gemini_check(self, transcriber, entries, chapters, epub_path, part_meta_by_page, original_loader, backup_dir):
         ordered = deduplicate_entries(sorted(entries, key=lambda entry: int(entry.get("page_no", 0))))
+        state_path = backup_dir / "pipeline_state.json"
+        completed_stages = set()
+        if bool(getattr(self.opts, "resume_from_backup", False)) and state_path.is_file():
+            try:
+                loaded_state = json.loads(state_path.read_text(encoding="utf-8"))
+                if isinstance(loaded_state, dict):
+                    completed_stages = {str(x) for x in (loaded_state.get("completed_stages") or [])}
+            except Exception:
+                completed_stages = set()
+
+        def _mark_stage_done(stage_key: str, cur_ordered):
+            completed_stages.add(stage_key)
+            try:
+                backup_dir.mkdir(parents=True, exist_ok=True)
+                save_ocr_backup(backup_dir, cur_ordered)
+                state_path.write_text(
+                    json.dumps({"completed_stages": sorted(completed_stages)}, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+            except Exception:
+                pass
+
         design = EpubDesignConfig.from_dict(self.opts.epub_design or {})
         design.writing_mode = self.opts.epub_writing_mode
         design.scene_break_style = self.opts.scene_break_style
@@ -42,43 +65,61 @@ class StructureCheckWorkerMixin:
         toc_enabled = bool(self.opts.gemini_review_illust_toc and (self.opts.gemini_review_toc or self.opts.gemini_review_headings))
         reconcile_enabled = bool(self.opts.gemini_review_toc or self.opts.gemini_review_headings)
         if toc_enabled:
-            ordered, chapters = self._detect_toc_in_illustrations(transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design)
-            entries[:] = ordered
-            if self._cancelled:
-                return
-            ordered, chapters = self._fix_misclassified_toc_pages(ordered, chapters, epub_path, backup_dir, design)
-            entries[:] = ordered
+            if "illust_toc" in completed_stages:
+                self.log.emit("[체크포인트 재사용] 삽화 이미지 목차 판별 이미 완료됨 (건너뜀)")
+            else:
+                ordered, chapters = self._detect_toc_in_illustrations(transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design)
+                entries[:] = ordered
+                if self._cancelled:
+                    return
+                ordered, chapters = self._fix_misclassified_toc_pages(ordered, chapters, epub_path, backup_dir, design)
+                entries[:] = ordered
+                _mark_stage_done("illust_toc", ordered)
         if reconcile_enabled and not self._cancelled:
-            ordered, chapters = self._reconcile_toc_headings(transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design)
-            ordered, chapters = self._cleanup_duplicate_or_inverted_chapters(transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design)
-            entries[:] = ordered
-            if self._cancelled:
-                return
+            if "reconcile_1" in completed_stages:
+                self.log.emit("[체크포인트 재사용] 1차 목차-제목 정합성 이미 완료됨 (건너뜀)")
+            else:
+                ordered, chapters = self._reconcile_toc_headings(transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design)
+                ordered, chapters = self._cleanup_duplicate_or_inverted_chapters(transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design)
+                entries[:] = ordered
+                if self._cancelled:
+                    return
+                _mark_stage_done("reconcile_1", ordered)
         printed_toc = [t[0] for t in _collect_printed_toc_titles(ordered)]
         content_checks = [key for key in checks if key != "illustrations"]
         if content_checks:
-            ordered, chapters, cancelled = self._run_content_review_passes(
-                transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design, checks, content_checks,
-                printed_toc=printed_toc,
-            )
-            entries[:] = ordered
-            if cancelled:
-                return
+            if "content_review" in completed_stages:
+                self.log.emit("[체크포인트 재사용] 본문 AI 최종 검수 이미 완료됨 (건너뜀)")
+            else:
+                ordered, chapters, cancelled = self._run_content_review_passes(
+                    transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design, checks, content_checks,
+                    printed_toc=printed_toc,
+                )
+                entries[:] = ordered
+                if cancelled:
+                    return
+                _mark_stage_done("content_review", ordered)
         if toc_enabled:
-            
-            ordered, chapters = self._fix_misclassified_toc_pages(ordered, chapters, epub_path, backup_dir, design)
-            entries[:] = ordered
-            ordered, chapters = self._recover_missing_toc_chapters(transcriber, ordered, chapters, epub_path, part_meta_by_page, original_loader, backup_dir, design)
-            ordered, chapters = self._fix_misclassified_toc_pages(ordered, chapters, epub_path, backup_dir, design)
-            entries[:] = ordered
-            if self._cancelled:
-                return
-            
-            ordered, chapters = self._reconcile_toc_headings(transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design)
-            ordered, chapters = self._cleanup_duplicate_or_inverted_chapters(transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design)
-            entries[:] = ordered
-            if self._cancelled:
-                return
+            if "recover_missing_toc" in completed_stages:
+                self.log.emit("[체크포인트 재사용] 누락 목차 복원 이미 완료됨 (건너뜀)")
+            else:
+                ordered, chapters = self._fix_misclassified_toc_pages(ordered, chapters, epub_path, backup_dir, design)
+                entries[:] = ordered
+                ordered, chapters = self._recover_missing_toc_chapters(transcriber, ordered, chapters, epub_path, part_meta_by_page, original_loader, backup_dir, design)
+                ordered, chapters = self._fix_misclassified_toc_pages(ordered, chapters, epub_path, backup_dir, design)
+                entries[:] = ordered
+                if self._cancelled:
+                    return
+                _mark_stage_done("recover_missing_toc", ordered)
+            if "reconcile_2" in completed_stages:
+                self.log.emit("[체크포인트 재사용] 2차 목차-제목 정합성 이미 완료됨 (건너뜀)")
+            else:
+                ordered, chapters = self._reconcile_toc_headings(transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design)
+                ordered, chapters = self._cleanup_duplicate_or_inverted_chapters(transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design)
+                entries[:] = ordered
+                if self._cancelled:
+                    return
+                _mark_stage_done("reconcile_2", ordered)
 
         if not self._cancelled:
             tm_events = merge_consecutive_title_entries(ordered)
@@ -97,10 +138,14 @@ class StructureCheckWorkerMixin:
                 entries[:] = ordered
             
         if (self.opts.gemini_review_toc or self.opts.gemini_review_headings) and not self._cancelled:
-            ordered, chapters = self._unify_dividers_and_scene_breaks(transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design)
-            entries[:] = ordered
-            if self._cancelled:
-                return
+            if "unify_dividers" in completed_stages:
+                self.log.emit("[체크포인트 재사용] 구분자·장면 전환 통일 이미 완료됨 (건너뜀)")
+            else:
+                ordered, chapters = self._unify_dividers_and_scene_breaks(transcriber, ordered, chapters, epub_path, original_loader, backup_dir, design)
+                entries[:] = ordered
+                if self._cancelled:
+                    return
+                _mark_stage_done("unify_dividers", ordered)
 
         self.progress_stage.emit("5/5 최종 구조·삽화 검수")
         self.progress.emit(0, 3)

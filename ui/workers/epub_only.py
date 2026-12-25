@@ -1,4 +1,5 @@
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import Signal
+from ui.workers.safe_thread import SafeQThread
 
 from core.export.epub.styles import EpubDesignConfig
 from core.export.exporters import export_light_novel, load_ocr_backup
@@ -6,7 +7,7 @@ from core.config.paths import DIR_OUT
 from ui.workers.options import EpubOnlyOptions
 
 
-class EpubOnlyWorker(QThread):
+class EpubOnlyWorker(SafeQThread):
     progress = Signal(int, int)
     progress_stage = Signal(str)
     log = Signal(str)

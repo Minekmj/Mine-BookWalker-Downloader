@@ -118,14 +118,13 @@ def render_illustration_image(
             extra_px=int(params.get("trim_extra_px", 0)),
             auto_guard=bool(params.get("trim_auto_guard", True)),
         )
-        image = crop_illustration_bounds(image)
         image = trim_white_margins(
             image,
             trim_top=bool(params.get("trim_top", True)),
             trim_bottom=bool(params.get("trim_bottom", True)),
             trim_left=bool(params.get("trim_left", True)),
             trim_right=bool(params.get("trim_right", True)),
-            white_threshold=int(params.get("white_threshold", 240)),
+            white_threshold=max(250, int(params.get("white_threshold", 250))),
             padding=0,
             extra_px=0,
             auto_guard=False,

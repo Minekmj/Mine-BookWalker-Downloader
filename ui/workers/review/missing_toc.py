@@ -234,6 +234,28 @@ class MissingTocWorkerMixin:
                     break
 
         missing_indices = [idx for idx in range(len(toc_titles)) if idx not in anchor_page_by_toc_idx]
+        if missing_indices and ch_list and hasattr(transcriber, "match_toc_titles_with_chapters"):
+            unmatched_ch_indices = [c_i for c_i in range(len(ch_list)) if c_i not in used_ch and ch_list[c_i][2] > 0]
+            if unmatched_ch_indices:
+                try:
+                    ai_matches = transcriber.match_toc_titles_with_chapters(
+                        [toc_titles[m_i][0] for m_i in missing_indices],
+                        [ch_list[c_i][0] for c_i in unmatched_ch_indices],
+                        cancelled_fn=lambda: self._cancelled,
+                        log_cb=self._log_and_track,
+                    )
+                    for rel_ti, rel_ci in ai_matches.items():
+                        orig_ti = missing_indices[rel_ti]
+                        orig_ci = unmatched_ch_indices[rel_ci]
+                        anchor_page_by_toc_idx[orig_ti] = ch_list[orig_ci][2]
+                        used_ch.add(orig_ci)
+                    if ai_matches:
+                        self.log.emit(f"[누락 목차 AI 매칭] 유사 제목 {len(ai_matches)}건을 기존 장과 일치 판정")
+                except InterruptedError:
+                    raise
+                except Exception as exc:
+                    self.log.emit(f"[누락 목차 AI 매칭 오류 · 기존 방식으로 진행] {exc}")
+        missing_indices = [idx for idx in range(len(toc_titles)) if idx not in anchor_page_by_toc_idx]
         if not missing_indices:
             return ordered, chapters
 

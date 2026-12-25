@@ -1,4 +1,5 @@
-from PySide6.QtCore import QThread, QTimer, Signal
+from PySide6.QtCore import QTimer, Signal
+from ui.workers.safe_thread import SafeQThread
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -24,7 +25,7 @@ GEMINI_MODEL_PRESETS = [
 ]
 
 
-class GeminiModelFetchWorker(QThread):
+class GeminiModelFetchWorker(SafeQThread):
     loaded = Signal(int, list, bool)
     failed = Signal(int, str, bool)
 
@@ -104,6 +105,11 @@ class GeminiPanel(QWidget):
         self.combo_thinking.addItem("보통", "MEDIUM")
         self.combo_thinking.addItem("높음", "HIGH")
 
+        self.spin_timeout = QSpinBox()
+        self.spin_timeout.setRange(10, 1800)
+        self.spin_timeout.setSuffix("초")
+        self.spin_timeout.setValue(300)
+
         cg.addWidget(QLabel("모델"), 0, 0)
         cg.addLayout(model_row, 0, 1, 1, 3)
         cg.addWidget(self.lbl_model_status, 1, 1, 1, 3)
@@ -121,6 +127,8 @@ class GeminiPanel(QWidget):
         cg.addWidget(self.spin_temp_step, 4, 3)
         cg.addWidget(QLabel("추론 능력"), 5, 0)
         cg.addWidget(self.combo_thinking, 5, 1)
+        cg.addWidget(QLabel("최대 대기 시간 (초)"), 5, 2)
+        cg.addWidget(self.spin_timeout, 5, 3)
         root.addWidget(g_cfg)
 
         g_z = QGroupBox("Z-Score")
@@ -157,7 +165,7 @@ class GeminiPanel(QWidget):
         if worker is not None:
             try:
                 if isValid(worker) and worker.isRunning():
-                    worker.quit()
+                    worker.safe_stop(0)
             except RuntimeError:
                 pass
 
@@ -170,7 +178,6 @@ class GeminiPanel(QWidget):
         worker = GeminiModelFetchWorker(req_id, api_key, use_cache=use_cache, manual=manual, parent=self)
         worker.loaded.connect(self._on_models_loaded)
         worker.failed.connect(self._on_models_failed)
-        worker.finished.connect(worker.deleteLater)
         self._model_worker = worker
         worker.start()
 
@@ -231,6 +238,7 @@ class GeminiPanel(QWidget):
         self.spin_temp.interpretText()
         self.spin_temp_step.interpretText()
         self.spin_retries.interpretText()
+        self.spin_timeout.interpretText()
         self.spin_z.interpretText()
         return {
             "gemini_model": self.combo_model.currentText().strip() or "gemini-3.1-flash-lite",
@@ -241,6 +249,7 @@ class GeminiPanel(QWidget):
             "gemini_temperature": self.spin_temp.value(),
             "gemini_temp_step": self.spin_temp_step.value(),
             "gemini_max_retries": self.spin_retries.value(),
+            "gemini_timeout_sec": self.spin_timeout.value(),
             "gemini_z_threshold": self.spin_z.value(),
             "gemini_z_retry": self.chk_z_retry.isChecked(),
             "gemini_on_fail_action": self.combo_on_fail.currentData(),
@@ -256,6 +265,7 @@ class GeminiPanel(QWidget):
         self.spin_temp.setValue(max(0.0, min(1.5, float(cfg.get("gemini_temperature", 0.1)))))
         self.spin_temp_step.setValue(float(cfg.get("gemini_temp_step", 0.25)))
         self.spin_retries.setValue(int(cfg.get("gemini_max_retries", 3)))
+        self.spin_timeout.setValue(max(10, int(cfg.get("gemini_timeout_sec", 300))))
         self.spin_z.setValue(float(cfg.get("gemini_z_threshold", 2.5)))
         self.chk_z_retry.setChecked(bool(cfg.get("gemini_z_retry", False)))
         idx = self.combo_on_fail.findData(cfg.get("gemini_on_fail_action", "ask"))

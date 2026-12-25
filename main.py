@@ -1,6 +1,6 @@
+import os
 import sys
 from pathlib import Path
-import time
 
 from PySide6.QtCore import QDir, QPointF, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPalette, QPen, QPixmap
@@ -14,7 +14,8 @@ for _p in (str(RES_DIR), str(ROOT_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from core.config.paths import ensure_app_dirs
+from core.config.paths import cleanup_session_tmp, ensure_app_dirs
+from core.vision.cache_store import close_cache_db
 from ui.main_window import MainWindow
 
 
@@ -72,24 +73,34 @@ def load_qss(app: QApplication):
 
 def main():
     ensure_app_dirs()
-    
+
     app = QApplication(sys.argv)
-    
+
     splash_pix = QPixmap(resource_path("qss", "icons", "splash.png"))
     splash = QSplashScreen(splash_pix, Qt.WindowType.WindowStaysOnTopHint)
-    
+
     splash.show()
-        
+
     app.setWindowIcon(QIcon(str(resource_path("qss", "icons", "icon.ico"))))
     app.setStyle("Fusion")
     apply_palette(app)
     load_qss(app)
     window = MainWindow(settings_path=app_path("settings.json"))
-    
+
     splash.close()
-    
+
     window.show()
-    sys.exit(app.exec())
+    exit_code = app.exec()
+    from ui.workers.safe_thread import shutdown_all_safe_threads
+    shutdown_all_safe_threads(2000)
+    close_cache_db()
+    cleanup_session_tmp()
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+    except Exception:
+        pass
+    os._exit(exit_code)
 
 
 if __name__ == "__main__":

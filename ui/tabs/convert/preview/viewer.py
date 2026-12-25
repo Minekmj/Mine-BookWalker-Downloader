@@ -344,7 +344,6 @@ class PreviewViewerMixin:
                 dlg.sync_file_items(f_idx, items)
                 dlg.set_active_page(f_idx, s_idx)
         worker.items_ready.connect(_on_ready)
-        worker.finished.connect(worker.deleteLater)
         self._track_bg_worker(worker)
         worker.start()
 

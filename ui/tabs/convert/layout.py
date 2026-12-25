@@ -204,11 +204,17 @@ class LayoutMixin():
         self.btn_action.setMinimumHeight(38)
         self.btn_action.clicked.connect(self._toggle_run_action)
 
+        self.btn_pause = QPushButton("일시정지")
+        self.btn_pause.setMinimumHeight(38)
+        self.btn_pause.setVisible(False)
+        self.btn_pause.clicked.connect(self._toggle_pause_action)
+
         action_col = QVBoxLayout()
         action_col.setContentsMargins(0, 0, 0, 0)
         action_col.setSpacing(2)
         action_col.addWidget(self.btn_action)
         btn_row.addLayout(action_col, 1)
+        btn_row.addWidget(self.btn_pause)
         self.book_title_edit.textChanged.connect(self._update_backup_status)
         self.input_edit.textChanged.connect(self._update_backup_status)
         self.btn_epub_only = QPushButton("EPUB만 재생성")
@@ -270,9 +276,9 @@ class LayoutMixin():
         self.btn_preview_merge.clicked.connect(self._on_preview_merge_clicked)
         self.btn_preview_merge.setVisible(False)
 
-        self.btn_all_illustrations = QPushButton("삽화 한번에 보기")
+        self.btn_all_illustrations = QPushButton("한번에 보기")
         self.btn_all_illustrations.setObjectName("allIllustBtn")
-        self.btn_all_illustrations.setToolTip("현재 삽화로 판정된 페이지를 4×3 그리드로 모아봅니다")
+        self.btn_all_illustrations.setToolTip("삽화 또는 본문 페이지를 그리드로 모아봅니다")
         self.btn_all_illustrations.clicked.connect(self._open_illustration_gallery)
 
         preview_opts.addWidget(self.chk_preview_illustration)

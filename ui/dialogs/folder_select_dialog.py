@@ -4,7 +4,8 @@ import re
 from typing import Dict, List, Optional, Set, Tuple
 import unicodedata
 
-from PySide6.QtCore import QEasingCurve, QPointF, QPropertyAnimation, Qt, QThread, Signal
+from PySide6.QtCore import QEasingCurve, QPointF, QPropertyAnimation, Qt, Signal, QTimer
+from ui.workers.safe_thread import SafeQThread
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter, QPainterPath, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
     QComboBox,
@@ -407,7 +408,7 @@ class SmoothScrollArea(QScrollArea):
         event.accept()
 
 
-class FolderDiscoverWorker(QThread):
+class FolderDiscoverWorker(SafeQThread):
     discovered = Signal(int, list, dict, list)
 
     def __init__(self, request_id: int, download_dir: Path, epub_dir: Optional[Path], parent=None):
@@ -454,7 +455,7 @@ class FolderDiscoverWorker(QThread):
             self.discovered.emit(self._request_id, folders, output_map, series_entries)
 
 
-class FolderCoverScanWorker(QThread):
+class FolderCoverScanWorker(SafeQThread):
     cover_ready = Signal(int, str, object, object)
     progress = Signal(int, int, int)
     scan_finished = Signal(int)
@@ -836,7 +837,6 @@ class FolderSelectDialog(QDialog):
 
         dw = FolderDiscoverWorker(req_id, self._download_dir, self._epub_dir, parent=self)
         dw.discovered.connect(self._on_folders_discovered)
-        dw.finished.connect(dw.deleteLater)
         self._discover_worker = dw
         dw.start()
 
@@ -879,7 +879,6 @@ class FolderSelectDialog(QDialog):
         worker.cover_ready.connect(self._on_cover_ready)
         worker.progress.connect(self._on_scan_progress)
         worker.scan_finished.connect(self._on_scan_finished)
-        worker.finished.connect(worker.deleteLater)
         self._worker = worker
         worker.start()
 
@@ -890,6 +889,7 @@ class FolderSelectDialog(QDialog):
                 item = self.grid_layout.takeAt(0)
                 w = item.widget()
                 if w is not None:
+                    w.setParent(None)
                     w.deleteLater()
             self._cards.clear()
             self._card_order.clear()
@@ -961,10 +961,10 @@ class FolderSelectDialog(QDialog):
 
         self._relayout_grid(force=True)
         self._update_status_summary()
-        if restore_scroll is not None:
-            self.scroll_area.scroll_to_instant(restore_scroll)
-        else:
-            self.scroll_area.scroll_to_instant(0)
+        target_scroll = int(restore_scroll) if restore_scroll is not None else 0
+        QTimer.singleShot(0, lambda s=target_scroll: self.scroll_area.scroll_to_instant(s) if isValid(self.scroll_area) else None)
+        if restore_scroll is not None and target_scroll > 0:
+            QTimer.singleShot(35, lambda s=target_scroll: self.scroll_area.scroll_to_instant(s) if isValid(self.scroll_area) else None)
         if animate:
             self._play_fade_transition()
 
@@ -1097,10 +1097,7 @@ class FolderSelectDialog(QDialog):
             if w is not None:
                 try:
                     if isValid(w):
-                        if hasattr(w, "cancel"):
-                            w.cancel()
-                        w.quit()
-                        w.wait(500)
+                        w.safe_stop(0)
                 except RuntimeError:
                     pass
 

@@ -93,6 +93,8 @@ def _split_one_pass(
                 image_path=part.image_path,
                 fingerprint=part.fingerprint,
                 is_blank=part.is_blank,
+                split_left=part.split_left,
+                split_right=part.split_right,
             )
         ]
 
@@ -102,6 +104,8 @@ def _split_one_pass(
         True,
         "세로 경계면 기반 삽화 분리",
         header_cut_applied=False,
+        split_left=part.split_left or (ill_box[0] > 0),
+        split_right=part.split_right or (ill_box[2] < part.image.width),
     )
     text_part = SplitPart(
         text_img,
@@ -109,6 +113,8 @@ def _split_one_pass(
         False,
         "본문 텍스트",
         header_cut_applied=False,
+        split_left=part.split_left or (text_box[0] > 0),
+        split_right=part.split_right or (text_box[2] < part.image.width),
     )
 
     if read_direction.upper() == "RTL":
@@ -136,8 +142,9 @@ def auto_separate_parts(
     if mode == "manga":
         return parts
     result: List[SplitPart] = []
+    blank_th = max(245, min(252, int(white_threshold)))
     for part in parts:
-        if part.is_blank is True or is_blank_image(part.image):
+        if part.is_blank is True or is_blank_image(part.image, white_threshold=blank_th):
             result.append(part)
             continue
         cur_parts = [part]

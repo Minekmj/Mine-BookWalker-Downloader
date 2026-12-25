@@ -38,7 +38,7 @@ class _KeySlot:
 
 class GeminiKeyPool:
 
-    def __init__(self, api_keys: List[str], rpm_per_key: int):
+    def __init__(self, api_keys: List[str], rpm_per_key: int, timeout_sec: int = 300):
         if not api_keys:
             raise ValueError("Gemini API 키가 최소 1개 이상 필요합니다.")
         from google import genai
@@ -53,17 +53,18 @@ class GeminiKeyPool:
         self._total_tokens = 0
         self._requests = 0
         self._on_usage_change = None
+        self.timeout_sec = max(10, int(timeout_sec or 300))
         self._slots = [
-            _KeySlot(index=i, api_key=k, client=self._build_client(k), timestamps=deque())
+            _KeySlot(index=i, api_key=k, client=self._build_client(k, self.timeout_sec), timestamps=deque())
             for i, k in enumerate(api_keys)
         ]
 
     @staticmethod
-    def _build_client(api_key: str):
+    def _build_client(api_key: str, timeout_sec: int = 300):
         from google import genai
         from google.genai import types
         try:
-            return genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=300000))
+            return genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=max(10, int(timeout_sec)) * 1000))
         except Exception:
             return genai.Client(api_key=api_key)
 
@@ -77,6 +78,17 @@ class GeminiKeyPool:
                 "remoteprotocol", "eof", "ssl", "closed", "disconnect", "aborted",
             )
         )
+
+    def close_all(self):
+        with self._cond:
+            for slot in self._slots:
+                try:
+                    close_fn = getattr(slot.client, "close", None)
+                    if callable(close_fn):
+                        close_fn()
+                except Exception:
+                    pass
+            self._cond.notify_all()
 
     def slot_count(self) -> int:
         return len(self._slots)
@@ -235,7 +247,7 @@ class GeminiKeyPool:
             elif self._is_connection_error(exc):
                 cooldown = 3.0
                 try:
-                    slot.client = self._build_client(slot.api_key)
+                    slot.client = self._build_client(slot.api_key, self.timeout_sec)
                     slot.prompt_caches.clear()
                 except Exception:
                     pass

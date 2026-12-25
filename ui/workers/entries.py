@@ -18,7 +18,6 @@ _SOURCE_CONFIG_KEYS = (
 _SOURCE_MAP_KEYS = ("classification_overrides", "illust_trim_overrides", "illust_side_crops", "illust_no_merge", "no_auto_separate")
 
 
-
 def lookup_page_override(mapping: dict, source_name: str, part_index: int, fp: str):
     if not mapping:
         return None, False
@@ -185,6 +184,8 @@ class EntryMixin():
             is_mini_illust=bool(getattr(part, "is_mini_illust", False)),
             side_crop=side_crop,
             side_crop_applied=bool(getattr(part, "side_crop_applied", False)) if side_crop_applied is None else bool(side_crop_applied),
+            split_left=bool(getattr(part, "split_left", False)),
+            split_right=bool(getattr(part, "split_right", False)),
         )
         img_size = list(prepared.size)
         if save_dir is not None:
@@ -219,44 +220,44 @@ class EntryMixin():
         }
 
 
-def compute_logical_page_labels(items) -> dict:
+def compute_logical_page_labels(items, source_names=None) -> dict:
     groups = []
-    cur_group = []
-    cur_origin = ""
-    cur_auto = False
-
+    cur_src = None
+    file_buckets = []
     for idx, item in enumerate(items):
-        split_note = str(getattr(item, "split_note", "") or "")
-        origin_key = str(getattr(item, "side_crop_origin_key", "") or "")
-        is_auto = split_note.startswith("본문·삽화 분할")
+        sname = source_names[idx] if (source_names is not None and idx < len(source_names)) else None
+        if not file_buckets or sname != cur_src:
+            file_buckets.append([])
+            cur_src = sname
+        file_buckets[-1].append((idx, item))
 
-        if origin_key:
-            if cur_group and cur_origin == origin_key:
-                cur_group.append(idx)
+    for bucket in file_buckets:
+        units = []
+        origin_to_unit = {}
+        for idx, item in bucket:
+            split_note = str(getattr(item, "split_note", "") or "")
+            origin_key = str(getattr(item, "side_crop_origin_key", "") or "")
+            is_auto = split_note.startswith("본문·삽화 분할")
+            if origin_key:
+                if origin_key in origin_to_unit:
+                    u = units[origin_to_unit[origin_key]]
+                    u["indices"].append(idx)
+                    if is_auto:
+                        u["is_auto"] = True
+                else:
+                    origin_to_unit[origin_key] = len(units)
+                    units.append({"indices": [idx], "is_auto": is_auto})
             else:
-                if cur_group:
-                    groups.append(cur_group)
-                cur_group = [idx]
-                cur_origin = origin_key
-                cur_auto = is_auto
-        elif is_auto:
-            if cur_group and cur_auto and not cur_origin and len(cur_group) < 2:
-                cur_group.append(idx)
+                units.append({"indices": [idx], "is_auto": is_auto})
+        i_u = 0
+        while i_u < len(units):
+            u = units[i_u]
+            if u["is_auto"] and i_u + 1 < len(units) and units[i_u + 1]["is_auto"]:
+                groups.append(u["indices"] + units[i_u + 1]["indices"])
+                i_u += 2
             else:
-                if cur_group:
-                    groups.append(cur_group)
-                cur_group = [idx]
-                cur_origin = ""
-                cur_auto = True
-        else:
-            if cur_group:
-                groups.append(cur_group)
-            cur_group = [idx]
-            cur_origin = ""
-            cur_auto = False
-
-    if cur_group:
-        groups.append(cur_group)
+                groups.append(u["indices"])
+                i_u += 1
 
     labels = {}
     for logical_no, grp in enumerate(groups, start=1):

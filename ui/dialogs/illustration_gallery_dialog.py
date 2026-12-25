@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid
 
+from ui.dialogs.folder_select_dialog import SmoothScrollArea
 from ui.workers.preview_worker import IllustrationGalleryWorker
 
 
@@ -45,6 +46,59 @@ def _rounded_pixmap(source: QPixmap, target_w: int, target_h: int, radius: int =
 
     painter.end()
     return canvas
+
+
+
+class _ModeSlideSwitch(QWidget):
+    toggled = Signal(bool)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._checked = False
+        self.setFixedSize(112, 30)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def isChecked(self) -> bool:
+        return self._checked
+
+    def setChecked(self, val: bool):
+        val = bool(val)
+        if self._checked == val:
+            return
+        self._checked = val
+        self.update()
+        self.toggled.emit(self._checked)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.setChecked(not self._checked)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        w, h = self.width(), self.height()
+        r = 7.0
+        painter.setPen(QColor("#353947"))
+        painter.setBrush(QColor("#21232c"))
+        painter.drawRoundedRect(0.5, 0.5, w - 1.0, h - 1.0, r, r)
+        knob_w = (w // 2) - 3
+        knob_x = (w // 2 + 1) if self._checked else 2
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#a89ef0"))
+        painter.drawRoundedRect(knob_x, 2, knob_w, h - 4, 5.0, 5.0)
+        base_font = painter.font()
+        active_font = painter.font()
+        active_font.setBold(True)
+        painter.setFont(active_font if not self._checked else base_font)
+        painter.setPen(QColor("#181920") if not self._checked else QColor("#c4c7d4"))
+        painter.drawText(0, 0, w // 2, h, Qt.AlignmentFlag.AlignCenter, "삽화")
+        painter.setFont(active_font if self._checked else base_font)
+        painter.setPen(QColor("#181920") if self._checked else QColor("#c4c7d4"))
+        painter.drawText(w // 2, 0, w - w // 2, h, Qt.AlignmentFlag.AlignCenter, "본문")
+        painter.end()
 
 
 class IllustrationCard(QFrame):
@@ -127,16 +181,18 @@ class IllustrationGalleryDialog(QDialog):
         self._files: List[Path] = []
         self._worker: Optional[IllustrationGalleryWorker] = None
         self._req_id = 0
+        self._all_items_by_key: Dict[Tuple[int, int], dict] = {}
         self._cards_by_key: Dict[Tuple[int, int], IllustrationCard] = {}
         self._ordered_keys: List[Tuple[int, int]] = []
         self._current_cols = 0
         self._active_page: Tuple[int, int] = (-1, -1)
         self._scanning = False
+        self._show_body = False
         self._relayout_timer = QTimer(self)
         self._relayout_timer.setSingleShot(True)
         self._relayout_timer.timeout.connect(lambda: self._relayout_grid(force=True))
 
-        self.setWindowTitle("삽화 한번에 보기")
+        self.setWindowTitle("한번에 보기")
         self.resize(910, 690)
         self.setMinimumSize(260, 320)
 
@@ -150,12 +206,16 @@ class IllustrationGalleryDialog(QDialog):
         top_bar.addWidget(self.lbl_status)
         top_bar.addStretch()
 
+        self.mode_switch = _ModeSlideSwitch(self)
+        self.mode_switch.toggled.connect(self._on_mode_toggled)
+        top_bar.addWidget(self.mode_switch)
+
         self.btn_close = QPushButton("닫기")
         self.btn_close.clicked.connect(self.hide)
         top_bar.addWidget(self.btn_close)
         root.addLayout(top_bar)
 
-        self.scroll_area = QScrollArea()
+        self.scroll_area = SmoothScrollArea()
         self.scroll_area.setWidgetResizable(True)
         self.scroll_area.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -219,7 +279,6 @@ class IllustrationGalleryDialog(QDialog):
         worker.progress.connect(lambda done, tot, rid=req_id: self._on_scan_progress(rid, done, tot))
         worker.file_scanned.connect(self._on_file_scanned)
         worker.scan_finished.connect(self._on_scan_finished)
-        worker.finished.connect(worker.deleteLater)
         self._worker = worker
         worker.start()
 
@@ -228,6 +287,9 @@ class IllustrationGalleryDialog(QDialog):
         new_map = {(int(it["file_idx"]), int(it["sub_idx"])): it for it in items}
 
         changed = False
+        for k in list(self._all_items_by_key.keys()):
+            if k[0] == file_idx and k not in new_map:
+                self._all_items_by_key.pop(k, None)
         for k in old_keys:
             if k not in new_map:
                 card = self._cards_by_key.pop(k, None)
@@ -257,12 +319,46 @@ class IllustrationGalleryDialog(QDialog):
         for card in self._cards_by_key.values():
             self.grid_layout.removeWidget(card)
             card.deleteLater()
+        self._all_items_by_key.clear()
         self._cards_by_key.clear()
         self._ordered_keys.clear()
         self._current_cols = 0
 
+    def _item_matches_mode(self, item: dict) -> bool:
+        is_ill = bool(item.get("is_illustration", True))
+        return (not is_ill) if self._show_body else is_ill
+
+    def _on_mode_toggled(self, show_body: bool):
+        self._show_body = bool(show_body)
+        for card in self._cards_by_key.values():
+            self.grid_layout.removeWidget(card)
+            card.deleteLater()
+        self._cards_by_key.clear()
+        self._ordered_keys.clear()
+        self._current_cols = 0
+        for key in sorted(self._all_items_by_key.keys()):
+            item = self._all_items_by_key[key]
+            if self._item_matches_mode(item):
+                card = IllustrationCard(item, self.grid_container)
+                card.set_active(key == self._active_page)
+                card.clicked.connect(self._on_card_clicked)
+                card.show()
+                self._cards_by_key[key] = card
+                self._ordered_keys.append(key)
+        self._relayout_grid(force=True)
+        self._update_status_text()
+
     def _upsert_card(self, item: dict):
         key = (int(item["file_idx"]), int(item["sub_idx"]))
+        self._all_items_by_key[key] = item
+        if not self._item_matches_mode(item):
+            old_card = self._cards_by_key.pop(key, None)
+            if old_card is not None:
+                self.grid_layout.removeWidget(old_card)
+                old_card.deleteLater()
+                if key in self._ordered_keys:
+                    self._ordered_keys.remove(key)
+            return
         if key in self._cards_by_key:
             self._cards_by_key[key].update_item(item)
             self._cards_by_key[key].set_active(key == self._active_page)
@@ -299,15 +395,17 @@ class IllustrationGalleryDialog(QDialog):
             self.grid_container.setUpdatesEnabled(True)
 
     def _update_status_text(self):
+        kind_lbl = "본문" if self._show_body else "삽화"
         count = len(self._ordered_keys)
         if count == 0:
-            self.lbl_status.setText("삽화 0개")
+            self.lbl_status.setText(f"{kind_lbl} 0개")
+            self.lbl_empty.setText(f"{kind_lbl} 페이지가 없습니다.")
             self.scroll_area.setVisible(False)
             self.lbl_empty.setVisible(True)
         else:
             self.lbl_empty.setVisible(False)
             self.scroll_area.setVisible(True)
-            self.lbl_status.setText(f"삽화 총 {count}개 · 클릭하면 해당 페이지로 이동합니다")
+            self.lbl_status.setText(f"{kind_lbl} 총 {count}개 · 클릭하면 해당 페이지로 이동합니다")
 
     def _on_scan_progress(self, req_id: int, done: int, total: int):
         if req_id != self._req_id or not self._scanning:
@@ -345,8 +443,7 @@ class IllustrationGalleryDialog(QDialog):
         if worker is not None:
             try:
                 if isValid(worker):
-                    worker.cancel()
-                    worker.wait(500)
+                    worker.safe_stop(0)
             except RuntimeError:
                 pass
 

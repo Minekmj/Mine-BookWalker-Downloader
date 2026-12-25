@@ -56,6 +56,19 @@ def _get_conn() -> sqlite3.Connection:
         return conn
 
 
+def close_cache_db() -> None:
+    global _conn, _conn_path
+    with _lock:
+        _hot_cache.clear()
+        if _conn is not None:
+            try:
+                _conn.close()
+            except Exception:
+                pass
+            _conn = None
+            _conn_path = None
+
+
 def is_sqlite_ref(ref) -> bool:
     return isinstance(ref, str) and ref.startswith(SQLITE_SCHEME)
 

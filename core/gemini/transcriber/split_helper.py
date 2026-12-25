@@ -52,10 +52,19 @@ def find_safe_split_pos(img: Image.Image, vertical_text: bool) -> Optional[int]:
     return None
 
 
-def split_page_image_safe(img: Image.Image, vertical_text: bool) -> Optional[Tuple[Image.Image, Image.Image]]:
+def split_page_image_safe(img: Image.Image, vertical_text: bool, fallback_mid: bool = True) -> Optional[Tuple[Image.Image, Image.Image]]:
     pos = find_safe_split_pos(img, vertical_text)
     if pos is None:
-        return None
+        if not fallback_mid:
+            return None
+        if vertical_text:
+            if img.width < 20:
+                return None
+            pos = img.width // 2
+        else:
+            if img.height < 20:
+                return None
+            pos = img.height // 2
     if vertical_text:
         right_img = img.crop((pos, 0, img.width, img.height))
         left_img = img.crop((0, 0, pos, img.height))

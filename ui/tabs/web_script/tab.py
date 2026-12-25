@@ -11,7 +11,7 @@ import subprocess
 import threading
 from PySide6.QtCore import Signal
 from PySide6.QtGui import QFont
-from PySide6.QtWidgets import QApplication, QComboBox, QFormLayout, QGroupBox, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QFormLayout, QGroupBox, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget
 from core.config.paths import OUT_IMG, ROOT_DIR
 from ui.tabs.web_script.template import render_web_script
 
@@ -42,23 +42,22 @@ class WebScriptTab(QWidget):
     def __init__(self, initial_settings=None, parent=None):
         super().__init__(parent)
         initial_settings = initial_settings or {}
+        self._http_server = None
+        self._write_pool = None
+        self._server_thread = None
         self._server_port = self._start_save_server()
         root = QVBoxLayout(self)
         root.setSpacing(16)
         self.combo_dpr = QComboBox()
-        
+
         self.combo_dpr.hide()
-        
+
         self.combo_dpr.addItem("4x 최고화질", 6)
         self.combo_dpr.addItem("3x 초고화질", 5)
         self.combo_dpr.addItem("2x 고화질", 4)
         self.combo_dpr.addItem("1x 원본", 3)
-        
+
         self.combo_dpr.setCurrentIndex(3)
-        
-        # dpr_index = self.combo_dpr.findData(int(initial_settings.get("web_dpr_scale", 3)))
-        # if dpr_index >= 0:
-        #     self.combo_dpr.setCurrentIndex(dpr_index)
 
         self.spin_idle = QSpinBox()
         self.spin_idle.setRange(5, 10000)
@@ -74,6 +73,9 @@ class WebScriptTab(QWidget):
         self.spin_start_page.setRange(1, 999999)
         self.spin_start_page.setValue(max(1, int(initial_settings.get("web_start_page", 1))))
         self.spin_start_page.setSuffix(" 페이지부터")
+        self.chk_wide_illust = QCheckBox("가로로 긴 삽화 찍기")
+        self.chk_wide_illust.setChecked(bool(initial_settings.get("web_wide_illust", False)))
+        self.chk_wide_illust.setToolTip("좌우 커트라인 경계에서 흰색이 아닌 픽셀이 20px 이상 연속 검출되면 가로 크롭을 0px로 해제해 전체 폭으로 캡처합니다.")
         for widget in (self.combo_dpr, self.spin_idle, self.spin_min_wait, self.spin_start_page):
             widget.setMinimumHeight(32)
         cfg_box = QGroupBox("스크립트 설정")
@@ -85,6 +87,7 @@ class WebScriptTab(QWidget):
         form.addRow("네트워크 대기", self.spin_idle)
         form.addRow("최소 대기 시간", self.spin_min_wait)
         form.addRow("이어하기 시작 번호", self.spin_start_page)
+        form.addRow("가로 긴 삽화", self.chk_wide_illust)
         root.addWidget(cfg_box)
         script_box = QGroupBox("생성된 자바스크립트 코드")
         sv = QVBoxLayout(script_box)
@@ -111,6 +114,7 @@ class WebScriptTab(QWidget):
         self.spin_idle.valueChanged.connect(self._on_config_changed)
         self.spin_min_wait.valueChanged.connect(self._on_config_changed)
         self.spin_start_page.valueChanged.connect(self._on_config_changed)
+        self.chk_wide_illust.toggled.connect(self._on_config_changed)
         self._regenerate_script()
 
     def _on_config_changed(self, *args):
@@ -123,13 +127,35 @@ class WebScriptTab(QWidget):
             "web_idle_ms": self.spin_idle.value(),
             "web_min_wait_ms": self.spin_min_wait.value(),
             "web_start_page": self.spin_start_page.value(),
+            "web_wide_illust": self.chk_wide_illust.isChecked(),
         }
+
+    def shutdown(self):
+        srv = getattr(self, "_http_server", None)
+        if srv is not None:
+            self._http_server = None
+            try:
+                srv.shutdown()
+            except Exception:
+                pass
+            try:
+                srv.server_close()
+            except Exception:
+                pass
+        pool = getattr(self, "_write_pool", None)
+        if pool is not None:
+            self._write_pool = None
+            try:
+                pool.shutdown(wait=False, cancel_futures=True)
+            except Exception:
+                pass
 
     def _start_save_server(self) -> int:
         base_dir = Path(OUT_IMG)
         setting_path = Path(ROOT_DIR) / "web_crop_settings.json"
         setting_lock = threading.Lock()
         write_pool = ThreadPoolExecutor(max_workers=8)
+        self._write_pool = write_pool
         created_dirs = set()
         dirs_lock = threading.Lock()
 
@@ -294,7 +320,10 @@ class WebScriptTab(QWidget):
                 pass
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), SaveHandler)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        server.daemon_threads = True
+        self._http_server = server
+        self._server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        self._server_thread.start()
         return server.server_address[1]
 
     def _regenerate_script(self):
@@ -304,6 +333,7 @@ class WebScriptTab(QWidget):
             min_wait_ms=self.spin_min_wait.value(),
             start_page=self.spin_start_page.value(),
             port=self._server_port,
+            wide_illust=self.chk_wide_illust.isChecked(),
         )
         self.script_edit.setPlainText(code)
 

@@ -3,13 +3,13 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from PIL import Image
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import Signal
+from ui.workers.safe_thread import SafeQThread
 from PySide6.QtGui import QImage
 
 from core.vision.image_utils import (
     crop_normalized_rect,
     detect_cover_crop_bounds,
-    detect_illustration_bounds,
     image_fingerprint,
     is_blank_image,
     list_images_in_folder,
@@ -17,7 +17,6 @@ from core.vision.image_utils import (
 )
 from core.vision.cache_store import cache_ref_exists, get_cached_image, is_sqlite_ref, put_cached_part
 from core.vision.cover_extractor import optimize_folder_preset
-from core.vision.mode_detector import detect_folder_mode
 from core.vision.novel_detector import SplitPart
 from ui.workers.entries import lookup_page_override
 from core.vision.page_pipeline import (
@@ -87,10 +86,11 @@ def compute_and_cache_base_parts(
         params["auto_separate_disabled"] = bool((no_auto_separate or {}).get(file_path.name, False))
         parts = compute_base_parts(img, file_idx == 0, is_novel, params)
 
+    blank_th = max(245, min(252, int(analysis_params.get("white_threshold", 240))))
     cached_parts: List[SplitPart] = []
     for part_idx, part in enumerate(parts):
         fp = part.fingerprint or image_fingerprint(part.image)
-        blank = part.is_blank if part.is_blank is not None else is_blank_image(part.image)
+        blank = part.is_blank if part.is_blank is not None else is_blank_image(part.image, white_threshold=blank_th)
         out_path = put_cached_part(cache_dir, f"{file_idx:05d}_{part_idx:02d}", part.image)
         cached_parts.append(
             SplitPart(
@@ -104,6 +104,8 @@ def compute_and_cache_base_parts(
                 image_path=out_path,
                 fingerprint=fp,
                 is_blank=blank,
+                split_left=part.split_left,
+                split_right=part.split_right,
             )
         )
     return cached_parts
@@ -141,6 +143,8 @@ def _apply_side_crops(
                     header_cut_applied=part.header_cut_applied,
                     detected_header_cut_y=part.detected_header_cut_y,
                     is_mini_illust=part.is_mini_illust,
+                    split_left=part.split_left,
+                    split_right=part.split_right,
                 )
                 split_parts = split_illustration_side_crop(
                     src_part,
@@ -189,6 +193,8 @@ def resolve_parts_for_file(
                 image_path=part.image_path,
                 fingerprint=part.fingerprint,
                 is_blank=part.is_blank,
+                split_left=part.split_left,
+                split_right=part.split_right,
             )
         overrides.append(part)
 
@@ -198,6 +204,11 @@ def resolve_parts_for_file(
         manual_body_merge = len(non_blank) >= 2 and bool((force_spread_merge or {}).get(fname, False))
         if all_illust_merge or manual_body_merge:
             raw_img = load_image_rgb(file_path)
+            if all_illust_merge and not manual_body_merge:
+                from core.vision.novel_detector import _has_clear_page_gutter
+                if _has_clear_page_gutter(raw_img, white_threshold=240):
+                    all_illust_merge = False
+        if all_illust_merge or manual_body_merge:
             fp = image_fingerprint(raw_img)
             blank = is_blank_image(raw_img)
             merged_note = "양면 삽화 병합" if all_illust_merge else "양면 본문 병합"
@@ -210,6 +221,8 @@ def resolve_parts_for_file(
                 header_cut_applied=False,
                 fingerprint=fp,
                 is_blank=blank,
+                split_left=False,
+                split_right=False,
             )
             m_val, m_ok = lookup_page_override(classification_overrides, fname, 0, fp)
             if m_ok:
@@ -263,10 +276,11 @@ def _apply_post_side_crop_overrides(parts: List[SplitPart], fname: str, classifi
                     is_blank=p.is_blank,
                     side_crop_origin_key=p.side_crop_origin_key,
                     side_crop_applied=p.side_crop_applied,
+                    split_left=p.split_left,
+                    split_right=p.split_right,
                 )
         out.append(p)
     return out
-
 
 
 def _compose_split_parts_preview(rendered_items: List[Tuple[int, SplitPart, Image.Image]]) -> Tuple[Optional[Image.Image], List[Tuple[int, int, int, int, int]]]:
@@ -310,7 +324,7 @@ def _compose_split_parts_preview(rendered_items: List[Tuple[int, SplitPart, Imag
     return canvas, part_rects
 
 
-class PreviewRenderWorker(QThread):
+class PreviewRenderWorker(SafeQThread):
     rendered = Signal(int, dict)
 
     def __init__(self, request_id: int, snapshot: Dict, parent=None):
@@ -367,8 +381,6 @@ class PreviewRenderWorker(QThread):
         )
         if self._cancelled:
             return
-
-
 
         if sub_idx < 0:
             sub_idx = max(0, len(resolved_parts) - 1)
@@ -428,6 +440,8 @@ class PreviewRenderWorker(QThread):
                         header_cut_applied=g_part.header_cut_applied,
                         detected_header_cut_y=g_part.detected_header_cut_y,
                         is_mini_illust=g_part.is_mini_illust,
+                        split_left=g_part.split_left,
+                        split_right=g_part.split_right,
                     )
                     g_disp = render_illustration_image(render_part, r_params, trim_override=g_trim, side_crop=None)
                     rendered_items.append((g_idx, g_part, g_disp))
@@ -459,6 +473,8 @@ class PreviewRenderWorker(QThread):
                     header_cut_applied=part.header_cut_applied,
                     detected_header_cut_y=part.detected_header_cut_y,
                     is_mini_illust=part.is_mini_illust,
+                    split_left=part.split_left,
+                    split_right=part.split_right,
                 )
                 display_img = render_illustration_image(
                     render_part,
@@ -494,8 +510,7 @@ class PreviewRenderWorker(QThread):
         )
 
 
-
-class PreviewPreloadWorker(QThread):
+class PreviewPreloadWorker(SafeQThread):
     preloaded = Signal(tuple, dict)
 
     def __init__(self, jobs: List[Tuple[tuple, Dict]], parent=None):
@@ -586,7 +601,17 @@ class PreviewPreloadWorker(QThread):
                             g_trim = bool(g_tv) if g_tok else default_illust_trim_enabled(g_part, r_params)
                             if g_idx == sub_idx:
                                 trim_this = g_trim
-                            rp = SplitPart(g_img, g_part.split_note, True, g_part.analysis_reason, header_cut_applied=g_part.header_cut_applied, detected_header_cut_y=g_part.detected_header_cut_y, is_mini_illust=g_part.is_mini_illust)
+                            rp = SplitPart(
+                                g_img,
+                                g_part.split_note,
+                                True,
+                                g_part.analysis_reason,
+                                header_cut_applied=g_part.header_cut_applied,
+                                detected_header_cut_y=g_part.detected_header_cut_y,
+                                is_mini_illust=g_part.is_mini_illust,
+                                split_left=g_part.split_left,
+                                split_right=g_part.split_right,
+                            )
                             rendered_items.append((g_idx, g_part, render_illustration_image(rp, r_params, trim_override=g_trim, side_crop=None)))
                         else:
                             rendered_items.append((g_idx, g_part, g_img))
@@ -601,7 +626,17 @@ class PreviewPreloadWorker(QThread):
                     trim_overrides = s["illust_trim_overrides"]
                     t_v, t_ok = lookup_page_override(trim_overrides, file_path.name, sub_idx, part.fingerprint or "")
                     trim_this = bool(t_v) if t_ok else default_illust_trim_enabled(part, r_params)
-                    rp = SplitPart(p_img, part.split_note, part.is_illustration, part.analysis_reason, header_cut_applied=part.header_cut_applied, detected_header_cut_y=part.detected_header_cut_y, is_mini_illust=part.is_mini_illust)
+                    rp = SplitPart(
+                        p_img,
+                        part.split_note,
+                        part.is_illustration,
+                        part.analysis_reason,
+                        header_cut_applied=part.header_cut_applied,
+                        detected_header_cut_y=part.detected_header_cut_y,
+                        is_mini_illust=part.is_mini_illust,
+                        split_left=part.split_left,
+                        split_right=part.split_right,
+                    )
                     display_img = render_illustration_image(rp, r_params, trim_override=trim_this, side_crop=None)
                     if self._cancelled:
                         return
@@ -631,7 +666,7 @@ class PreviewPreloadWorker(QThread):
                 continue
 
 
-class PreviewSearchWorker(QThread):
+class PreviewSearchWorker(SafeQThread):
     page_analyzed = Signal(int, object, str)
     found = Signal(int, int, int)
     not_found = Signal(int)
@@ -718,7 +753,7 @@ class PreviewSearchWorker(QThread):
             self.not_found.emit(self._request_id)
 
 
-class FolderModeWorker(QThread):
+class FolderModeWorker(SafeQThread):
     completed = Signal(int, str, object, str, object)
 
     def __init__(
@@ -761,7 +796,7 @@ class FolderModeWorker(QThread):
             self.completed.emit(self._request_id, str(self._folder), files, mode, preset or {})
 
 
-class CoverCropWorker(QThread):
+class CoverCropWorker(SafeQThread):
     completed = Signal(int, str, object, object)
 
     def __init__(self, request_id: int, action_mode: str, file_path: Path, parent=None):
@@ -787,7 +822,6 @@ class CoverCropWorker(QThread):
             self.completed.emit(self._request_id, self._action_mode, image, bounds)
 
 
-
 def build_gallery_items_for_parts(
     file_path: Path,
     file_idx: int,
@@ -801,32 +835,37 @@ def build_gallery_items_for_parts(
     for part_index, part in enumerate(parts):
         if cancelled_fn and cancelled_fn():
             return items
-        if part_is_blank(part) or not part.is_illustration:
+        if part_is_blank(part):
             continue
         p_img = part_image(part)
         if p_img is None:
             continue
-        tv, tok = lookup_page_override(trim_overrides, file_path.name, part_index, part.fingerprint or '')
-        if tok:
-            trim_this = bool(tv)
-        else:
-            trim_this = default_illust_trim_enabled(part, r_params)
+        if part.is_illustration:
+            tv, tok = lookup_page_override(trim_overrides, file_path.name, part_index, part.fingerprint or '')
+            if tok:
+                trim_this = bool(tv)
+            else:
+                trim_this = default_illust_trim_enabled(part, r_params)
 
-        render_part = SplitPart(
-            p_img,
-            part.split_note,
-            part.is_illustration,
-            part.analysis_reason,
-            header_cut_applied=part.header_cut_applied,
-            detected_header_cut_y=part.detected_header_cut_y,
-            is_mini_illust=part.is_mini_illust,
-        )
-        display_img = render_illustration_image(
-            render_part,
-            r_params,
-            trim_override=trim_this,
-            side_crop=None,
-        )
+            render_part = SplitPart(
+                p_img,
+                part.split_note,
+                part.is_illustration,
+                part.analysis_reason,
+                header_cut_applied=part.header_cut_applied,
+                detected_header_cut_y=part.detected_header_cut_y,
+                is_mini_illust=part.is_mini_illust,
+                split_left=part.split_left,
+                split_right=part.split_right,
+            )
+            display_img = render_illustration_image(
+                render_part,
+                r_params,
+                trim_override=trim_this,
+                side_crop=None,
+            )
+        else:
+            display_img = p_img
         if cancelled_fn and cancelled_fn():
             return items
         thumb = display_img.copy()
@@ -841,11 +880,11 @@ def build_gallery_items_for_parts(
                 "total_parts": total_parts,
                 "filename": file_path.name,
                 "split_note": part.split_note or "",
+                "is_illustration": bool(part.is_illustration),
                 "qimage": qimg,
             }
         )
     return items
-
 
 
 def _make_rounded_thumb_qimage(qimg, target_w: int = 184, target_h: int = 148, radius: int = 9):
@@ -874,7 +913,7 @@ def _make_rounded_thumb_qimage(qimg, target_w: int = 184, target_h: int = 148, r
     return canvas
 
 
-class GalleryItemBuildWorker(QThread):
+class GalleryItemBuildWorker(SafeQThread):
     items_ready = Signal(int, list)
 
     def __init__(
@@ -926,7 +965,7 @@ class GalleryItemBuildWorker(QThread):
             self.items_ready.emit(self._file_idx, items)
 
 
-class IllustrationGalleryWorker(QThread):
+class IllustrationGalleryWorker(SafeQThread):
     page_analyzed = Signal(int, object, str)
     progress = Signal(int, int)
     file_scanned = Signal(int, int, list)
@@ -963,6 +1002,7 @@ class IllustrationGalleryWorker(QThread):
         is_novel: bool = s["is_novel"]
         r_params: Dict = s["render_params"]
         trim_overrides: Dict = s["illust_trim_overrides"]
+        blank_th = max(245, min(252, int(s["analysis_params"].get("white_threshold", 240))))
 
         pending_indices = []
         done_count = 0
@@ -999,7 +1039,7 @@ class IllustrationGalleryWorker(QThread):
                 mem_parts = []
                 for part_idx, part in enumerate(raw_parts):
                     fp = part.fingerprint or image_fingerprint(part.image)
-                    blank = part.is_blank if part.is_blank is not None else is_blank_image(part.image)
+                    blank = part.is_blank if part.is_blank is not None else is_blank_image(part.image, white_threshold=blank_th)
                     out_path = put_cached_part(cache_dir, f"{file_index:05d}_{part_idx:02d}", part.image)
                     cached_parts.append(
                         SplitPart(
@@ -1013,6 +1053,8 @@ class IllustrationGalleryWorker(QThread):
                             image_path=out_path,
                             fingerprint=fp,
                             is_blank=blank,
+                            split_left=part.split_left,
+                            split_right=part.split_right,
                         )
                     )
                     mem_parts.append(
@@ -1027,6 +1069,8 @@ class IllustrationGalleryWorker(QThread):
                             image_path=out_path,
                             fingerprint=fp,
                             is_blank=blank,
+                            split_left=part.split_left,
+                            split_right=part.split_right,
                         )
                     )
                 newly_analyzed = cached_parts
@@ -1059,7 +1103,8 @@ class IllustrationGalleryWorker(QThread):
 
         max_workers = max(2, min(8, int(s.get("max_workers", 4))))
         if pending_indices:
-            with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            executor = ThreadPoolExecutor(max_workers=max_workers)
+            try:
                 futs = [executor.submit(_scan_one, idx) for idx in pending_indices]
                 for fut in as_completed(futs):
                     if self._cancelled:
@@ -1074,6 +1119,8 @@ class IllustrationGalleryWorker(QThread):
                     self.file_scanned.emit(self._request_id, file_index, items)
                     done_count += 1
                     self.progress.emit(done_count, total)
+            finally:
+                executor.shutdown(wait=not self._cancelled, cancel_futures=self._cancelled)
 
         if not self._cancelled:
             self.scan_finished.emit(self._request_id)

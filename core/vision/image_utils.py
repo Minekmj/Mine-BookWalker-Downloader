@@ -137,53 +137,136 @@ def has_center_gutter(img: Image.Image, white_threshold: int = 235) -> bool:
     return fast_has_center_gutter(img, white_threshold=white_threshold)
 
 
-def _shave_residual_white_edges(
-    img: Image.Image,
-    trim_top: bool,
-    trim_bottom: bool,
-    trim_left: bool,
-    trim_right: bool,
-    white_threshold: int,
-    max_shave: int = 24,
-) -> Image.Image:
-    arr = np.asarray(img if img.mode == "RGB" else img.convert("RGB"))
+def _find_pure_white_aa_bounds(
+    arr: np.ndarray,
+    white_threshold: int = 252,
+    split_left: bool = False,
+    split_right: bool = False,
+    split_top: bool = False,
+    split_bottom: bool = False,
+):
     h, w = arr.shape[:2]
     if h < 10 or w < 10:
-        return img
-    edge_th = max(180, int(white_threshold) - 10)
-    is_white = np.min(arr, axis=2) >= edge_th
-    x1, y1, x2, y2 = 0, 0, w, h
+        return (0, 0, w, h)
+    wt = max(252, min(255, int(white_threshold)))
+    min_ch = np.min(arr, axis=2)
+    is_white = min_ch >= wt
+    luma = (
+        0.299 * arr[:, :, 0].astype(np.float32)
+        + 0.587 * arr[:, :, 1].astype(np.float32)
+        + 0.114 * arr[:, :, 2].astype(np.float32)
+    )
 
-    if trim_top:
-        limit = min(max_shave, h - 10)
-        if limit > 0:
-            ratios = np.mean(is_white[:limit, x1:x2], axis=1)
-            non_w = np.flatnonzero(ratios < 0.985)
-            y1 += int(non_w[0]) if non_w.size else limit
-    if trim_bottom:
-        limit = min(max_shave, (y2 - y1) - 10)
-        if limit > 0:
-            ratios = np.mean(is_white[y2 - limit:y2, x1:x2], axis=1)[::-1]
-            non_w = np.flatnonzero(ratios < 0.975)
-            y2 -= int(non_w[0]) if non_w.size else limit
-    if trim_left:
-        limit = min(max_shave, (x2 - x1) - 10)
-        if limit > 0:
-            ratios = np.mean(is_white[y1:y2, :limit], axis=0)
-            non_w = np.flatnonzero(ratios < 0.975)
-            x1 += int(non_w[0]) if non_w.size else limit
-    if trim_right:
-        limit = min(max_shave, (x2 - x1) - 10)
-        if limit > 0:
-            ratios = np.mean(is_white[y1:y2, x2 - limit:x2], axis=0)[::-1]
-            non_w = np.flatnonzero(ratios < 0.975)
-            x2 -= int(non_w[0]) if non_w.size else limit
+    def _scan_edge(
+        white_mat: np.ndarray,
+        luma_mat: np.ndarray,
+        min_mat: np.ndarray,
+        limit: int,
+        full_dim: int,
+        is_split_edge: bool,
+    ) -> int:
+        if limit <= 0:
+            return 0
+        pure_lines = np.all(white_mat[:limit], axis=1)
+        jpeg_white_lines = (
+            (np.mean(min_mat[:limit] >= 250, axis=1) >= 0.99)
+            & np.all(min_mat[:limit] >= 246, axis=1)
+            & (np.mean(luma_mat[:limit], axis=1) >= 252.0)
+        )
+        all_white = pure_lines | jpeg_white_lines
+        idx = 0
+        while idx < limit and bool(all_white[idx]):
+            idx += 1
 
-    if x1 == 0 and y1 == 0 and x2 == w and y2 == h:
-        return img
+        if is_split_edge:
+            inset_max = min(limit - 1, max(4, min(36, int(round(full_dim * 0.018)))))
+            if idx <= inset_max:
+                for k in range(idx + 1, inset_max + 1):
+                    if bool(all_white[k]):
+                        run_end = min(limit, k + 3)
+                        if run_end > k and bool(np.all(all_white[k:run_end])):
+                            idx = k
+                            while idx < limit and bool(all_white[idx]):
+                                idx += 1
+                            break
+
+        if idx >= limit:
+            return idx
+
+        if idx > 0:
+            inner_white = np.all(min_mat[:limit] >= 250, axis=1)
+            for step_k in range(1, 4):
+                if idx + step_k + 1 >= limit:
+                    break
+                hair_luma = float(np.mean(luma_mat[idx : idx + step_k]))
+                if hair_luma < 175.0:
+                    break
+                if bool(inner_white[idx + step_k]) and bool(inner_white[idx + step_k + 1]):
+                    idx += step_k
+                    while idx < limit and bool(inner_white[idx]):
+                        idx += 1
+                    break
+
+        if idx >= limit:
+            return idx
+
+        aa_limit = max(2, int(round(full_dim * 0.01)))
+        win_end = min(limit, idx + aa_limit)
+        if win_end <= idx + 1:
+            return idx
+
+        win_luma = np.mean(luma_mat[idx:win_end], axis=1)
+        win_content = np.mean((luma_mat[idx:win_end] < 225.0) | (min_mat[idx:win_end] < 218), axis=1)
+        win_pale = np.mean(min_mat[idx:win_end] >= 232, axis=1)
+
+        aa_used = 0
+        if float(win_luma[0]) >= 236.0 and float(win_pale[0]) >= 0.80:
+            min_l = float(np.min(win_luma))
+            max_c = float(np.max(win_content))
+            if (float(win_luma[0]) - min_l) >= 15.0 and max_c >= 0.18:
+                solid_rel = -1
+                for r_i in range(len(win_luma)):
+                    if float(win_content[r_i]) >= 0.18 and float(win_luma[r_i]) < 228.0:
+                        solid_rel = r_i
+                        break
+                if solid_rel > 0:
+                    idx += solid_rel
+                    aa_used = solid_rel
+
+        if idx == 0:
+            return 0
+
+        while idx < win_end - 1 and aa_used < aa_limit:
+            cur_w = white_mat[idx]
+            active = ~cur_w
+            if not bool(np.any(active)):
+                break
+            cur_l = luma_mat[idx][active]
+            nxt_l = luma_mat[idx + 1][active]
+            cur_m = min_mat[idx][active].astype(np.float32)
+            nxt_m = min_mat[idx + 1][active].astype(np.float32)
+            if float(np.mean(cur_l)) < 110.0:
+                break
+            darker_ratio = float(np.mean((nxt_l <= cur_l + 2.0) & (nxt_m <= cur_m + 2.0)))
+            l_drop = float(np.mean(cur_l - nxt_l))
+            m_drop = float(np.mean(cur_m - nxt_m))
+            if darker_ratio >= 0.80 and (l_drop >= 5.0 or m_drop >= 8.0):
+                idx += 1
+                aa_used += 1
+            else:
+                break
+        return idx
+
+    y1 = _scan_edge(is_white, luma, min_ch, h - 10, h, split_top)
+    y2 = h - _scan_edge(is_white[::-1, :], luma[::-1, :], min_ch[::-1, :], h - y1 - 10, h, split_bottom)
+    sub_w = is_white[y1:y2, :]
+    sub_l = luma[y1:y2, :]
+    sub_m = min_ch[y1:y2, :]
+    x1 = _scan_edge(sub_w.T, sub_l.T, sub_m.T, w - 10, w, split_left)
+    x2 = w - _scan_edge(sub_w[:, ::-1].T, sub_l[:, ::-1].T, sub_m[:, ::-1].T, w - x1 - 10, w, split_right)
     if x2 - x1 < 10 or y2 - y1 < 10:
-        return img
-    return img.crop((x1, y1, x2, y2))
+        return (0, 0, w, h)
+    return (int(x1), int(y1), int(x2), int(y2))
 
 
 def trim_white_margins(
@@ -197,11 +280,23 @@ def trim_white_margins(
     padding: int = 1,
     extra_px: int = 0,
     auto_guard: bool = False,
+    split_left: bool = False,
+    split_right: bool = False,
+    split_top: bool = False,
+    split_bottom: bool = False,
 ) -> Image.Image:
     w, h = img.size
     if h < 10 or w < 10:
         return img
-    bx1, by1, bx2, by2 = fast_trim_bounds(img, white_threshold=white_threshold, noise_ratio=noise_ratio, padding=padding)
+    arr = np.asarray(img if img.mode == "RGB" else img.convert("RGB"))
+    bx1, by1, bx2, by2 = _find_pure_white_aa_bounds(
+        arr,
+        white_threshold=int(white_threshold),
+        split_left=split_left,
+        split_right=split_right,
+        split_top=split_top,
+        split_bottom=split_bottom,
+    )
     x1 = bx1 if trim_left else 0
     y1 = by1 if trim_top else 0
     x2 = bx2 if trim_right else w
@@ -215,17 +310,6 @@ def trim_white_margins(
         out = img
     else:
         out = img.crop((x1, y1, x2, y2))
-
-    if padding <= 0:
-        out = _shave_residual_white_edges(
-            out,
-            trim_top=trim_top,
-            trim_bottom=trim_bottom,
-            trim_left=trim_left,
-            trim_right=trim_right,
-            white_threshold=white_threshold,
-            max_shave=max(24, out.height // 4),
-        )
 
     ex = max(0, int(extra_px))
     if ex > 0:
@@ -254,16 +338,18 @@ def crop_top_bottom_pct(
 
 
 def is_blank_image(img: Image.Image, white_threshold: int = 248) -> bool:
-    if white_threshold == 248:
-        cached = getattr(img, "_cached_is_blank", None)
-        if cached is not None:
-            return cached
-    result = fast_is_blank(img, white_threshold=white_threshold)
-    if white_threshold == 248:
-        try:
-            setattr(img, "_cached_is_blank", result)
-        except Exception:
-            pass
+    th = int(white_threshold)
+    cache_map = getattr(img, "_cached_is_blank_map", None)
+    if isinstance(cache_map, dict) and th in cache_map:
+        return cache_map[th]
+    result = fast_is_blank(img, white_threshold=th)
+    try:
+        if not isinstance(cache_map, dict):
+            cache_map = {}
+            setattr(img, "_cached_is_blank_map", cache_map)
+        cache_map[th] = result
+    except Exception:
+        pass
     return result
 
 
@@ -350,6 +436,8 @@ def crop_illustration_bounds(img: Image.Image, padding_ratio: float = 0.006) -> 
     rgb = img if img.mode == "RGB" else img.convert("RGB")
     bounds = detect_illustration_bounds(rgb, padding_ratio)
     return rgb.crop(bounds) if bounds != (0, 0, rgb.width, rgb.height) else rgb
+
+
 def crop_side_pct(
     img: Image.Image,
     left_pct: float = 0.0,

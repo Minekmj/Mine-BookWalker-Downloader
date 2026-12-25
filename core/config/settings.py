@@ -71,6 +71,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "gemini_temperature": 0.1,
     "gemini_temp_step": 0.4,
     "gemini_max_retries": 3,
+    "gemini_timeout_sec": 300,
     "gemini_z_threshold": 2.5,
     "gemini_z_retry": False,
     "gemini_retry_line_mismatch": False,

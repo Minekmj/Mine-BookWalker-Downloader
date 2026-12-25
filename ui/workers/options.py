@@ -11,7 +11,7 @@ class ProcessOptions:
     text_extractor: str = "gemini"
     parallel_workers: int = 4
     split_enabled: bool = True
-    split_skip_first: bool = True
+    split_skip_first: bool = False
     split_only_wide: bool = True
     split_large_images: bool = False
     read_direction: str = "RTL"
@@ -40,6 +40,7 @@ class ProcessOptions:
     gemini_temperature: float = 0.0
     gemini_temp_step: float = 0.0
     gemini_max_retries: int = 3
+    gemini_timeout_sec: int = 300
     gemini_z_threshold: float = 2.5
     gemini_z_retry: bool = False
     gemini_retry_line_mismatch: bool = False
@@ -81,6 +82,7 @@ class ProcessOptions:
     illust_no_merge: Optional[Dict[str, bool]] = None
     no_auto_separate: Optional[Dict[str, bool]] = None
     force_spread_merge: Optional[Dict[str, bool]] = None
+    preview_analysis_cache: Optional[Dict[int, list]] = None
 
 
 @dataclass

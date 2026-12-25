@@ -3,7 +3,8 @@ from collections import Counter
 from pathlib import Path
 from typing import Dict
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import Signal
+from ui.workers.safe_thread import SafeQThread
 
 from core.export.exporters import load_ocr_backup
 from core.vision.image_utils import image_fingerprint, is_blank_image, list_images_in_folder, load_image_rgb
@@ -43,7 +44,7 @@ _SETTING_LABELS = {
 }
 
 
-class BackupCheckWorker(QThread):
+class BackupCheckWorker(SafeQThread):
     result = Signal(object)
     progress = Signal(int, int)
 

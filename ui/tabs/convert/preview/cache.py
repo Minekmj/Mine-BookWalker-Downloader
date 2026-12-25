@@ -288,7 +288,6 @@ class PreviewCacheMixin:
             self._bg_workers = set()
         self._bg_workers.add(worker)
         worker.finished.connect(lambda w=worker: self._untrack_bg_worker(w))
-        worker.finished.connect(worker.deleteLater)
 
     def _untrack_bg_worker(self, worker):
         if hasattr(self, "_bg_workers"):
@@ -311,7 +310,7 @@ class PreviewCacheMixin:
                 if isValid(old):
                     old.cancel()
                     if wait_ms > 0 and old.isRunning():
-                        old.wait(wait_ms)
+                        old.safe_stop(wait_ms)
             except RuntimeError:
                 pass
             setattr(self, attr_name, None)
@@ -332,13 +331,24 @@ class PreviewCacheMixin:
                     dlg.close()
             except RuntimeError:
                 pass
+        workers_to_stop = []
         for attr in ("_analysis_worker", "_preview_worker", "_preview_preload_worker", "_preview_search_worker", "_folder_mode_worker", "_cover_crop_worker"):
-            self._cancel_worker_attr(attr)
-        for worker in list(getattr(self, "_bg_workers", ())):
+            w = getattr(self, attr, None)
+            setattr(self, attr, None)
+            if w is not None:
+                workers_to_stop.append(w)
+        workers_to_stop.extend(list(getattr(self, "_bg_workers", ())))
+        for worker in workers_to_stop:
             try:
                 if isValid(worker):
                     worker.cancel()
-                    worker.wait(500)
+                    worker.requestInterruption()
+            except RuntimeError:
+                pass
+        for worker in workers_to_stop:
+            try:
+                if isValid(worker) and worker.isRunning():
+                    worker.safe_stop(1500)
             except RuntimeError:
                 pass
 
@@ -465,7 +475,6 @@ class PreviewCacheMixin:
         )
         worker.page_ready.connect(self._on_page_analyzed)
         worker.finished.connect(lambda w=worker: self._on_analysis_worker_finished(w))
-        worker.finished.connect(worker.deleteLater)
         self._analysis_worker = worker
         worker.start()
 
@@ -525,6 +534,5 @@ class PreviewCacheMixin:
                     if d is not None and isValid(d) and d.isVisible():
                         d.sync_file_items(f_idx, items)
                 worker.items_ready.connect(_on_ready)
-                worker.finished.connect(worker.deleteLater)
                 self._track_bg_worker(worker)
                 worker.start()

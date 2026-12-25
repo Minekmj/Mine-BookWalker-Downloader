@@ -1,3 +1,4 @@
+import time
 from ui.workers.entries import compute_logical_page_labels, lookup_page_override
 from pathlib import Path
 import threading
@@ -37,7 +38,7 @@ class NovelMixin():
         part_meta_by_page: Dict[int, tuple] = {}
         run_tmp = getattr(self, "_run_tmp_dir", None)
 
-        raw_label_map = compute_logical_page_labels([item[2] for item in expanded_parts])
+        raw_label_map = compute_logical_page_labels([item[2] for item in expanded_parts], source_names=[item[0] for item in expanded_parts])
         page_labels = {
             page_no: raw_label_map.get(page_no - 1, str(page_no))
             for page_no in range(1, len(expanded_parts) + 1)
@@ -136,7 +137,8 @@ class NovelMixin():
                     if entries_map:
                         save_ocr_backup(backup_dir, [entries_map[index] for index in sorted(entries_map)])
                         self.log.emit(f"중단됨 · 백업 저장 완료 ({backup_json})")
-                    self.finished_ok.emit(f"중지됨 · 백업 저장 완료 ({backup_json})")
+                    msg_stop = "일시정지됨 · 백업 저장 완료" if getattr(self, "_paused", False) else "중지됨 · 백업 저장 완료"
+                    self.finished_ok.emit(f"{msg_stop} ({backup_json})")
                     return
                 override_key = f"{source_name}::{part_index}::{fp}"
                 raw_img = load_image_rgb(part_path)
@@ -165,7 +167,7 @@ class NovelMixin():
         api_keys = parse_api_keys(self.opts.gemini_api_keys)
         if not api_keys:
             raise RuntimeError("Gemini API 키가 입력되지 않았습니다.")
-        transcriber = GeminiTranscriber(api_keys=api_keys, model_name=self.opts.gemini_model, rpm_per_key=self.opts.gemini_rpm, temperature=self.opts.gemini_temperature, temp_step=self.opts.gemini_temp_step, max_retries=self.opts.gemini_max_retries, language=self.opts.ocr_language, orientation=self.opts.ocr_orientation, extra_prompts=self.opts.extra_prompts, image_quality=str(getattr(self.opts, "ocr_image_quality", "lossless")), enable_ruby=bool(getattr(self.opts, "ocr_enable_ruby", True)), enable_strong=bool(getattr(self.opts, "ocr_enable_strong", True)), thinking_level=str(getattr(self.opts, "gemini_thinking_level", "HIGH")))
+        transcriber = GeminiTranscriber(api_keys=api_keys, model_name=self.opts.gemini_model, rpm_per_key=self.opts.gemini_rpm, temperature=self.opts.gemini_temperature, temp_step=self.opts.gemini_temp_step, max_retries=self.opts.gemini_max_retries, language=self.opts.ocr_language, orientation=self.opts.ocr_orientation, extra_prompts=self.opts.extra_prompts, image_quality=str(getattr(self.opts, "ocr_image_quality", "lossless")), enable_ruby=bool(getattr(self.opts, "ocr_enable_ruby", True)), enable_strong=bool(getattr(self.opts, "ocr_enable_strong", True)), thinking_level=str(getattr(self.opts, "gemini_thinking_level", "HIGH")), timeout_sec=int(getattr(self.opts, "gemini_timeout_sec", 300)))
         eff_batch_size = max(1, int(self.opts.gemini_batch_size))
         eff_concurrent = max(1, int(self.opts.gemini_max_concurrent))
         engine_label = "Gemini"
@@ -228,8 +230,100 @@ class NovelMixin():
                 if im_t is not None:
                     pre_toc_pages.append((p_no_t, im_t))
                     seen_pre_pages.add(p_no_t)
+            import json as _json_pt
+            pre_toc_cache_path = backup_dir / "pre_toc_cache.json"
+            pre_toc_lock = threading.Lock()
+            pre_toc_done_pages: Dict[str, Dict] = {}
+            if self.opts.resume_from_backup and pre_toc_cache_path.is_file():
+                try:
+                    cached_pt = _json_pt.loads(pre_toc_cache_path.read_text(encoding="utf-8"))
+                    if isinstance(cached_pt, dict) and isinstance(cached_pt.get("done_pages"), dict):
+                        pre_toc_done_pages = dict(cached_pt["done_pages"])
+                except Exception:
+                    pre_toc_done_pages = {}
+            if not hasattr(self, "_pre_toc_scanned_pages") or self._pre_toc_scanned_pages is None:
+                self._pre_toc_scanned_pages = set()
+            if not hasattr(self, "_pre_toc_detected") or self._pre_toc_detected is None:
+                self._pre_toc_detected = {}
+            if not hasattr(self, "_pre_chapter_title_detected") or self._pre_chapter_title_detected is None:
+                self._pre_chapter_title_detected = {}
+
+            pre_printed_toc_restored: List[str] = []
+            seen_restored_toc = set()
+            remaining_pre_toc_pages = []
+            reused_pre_cnt = 0
+            for p_no_t, im_t in pre_toc_pages:
+                rec = pre_toc_done_pages.get(str(p_no_t))
+                cur_sk = str(source_keys.get(p_no_t, ""))
+                if isinstance(rec, dict) and rec.get("source_key") == cur_sk:
+                    reused_pre_cnt += 1
+                    self._pre_toc_scanned_pages.add(int(p_no_t))
+                    for item_r in (rec.get("items") or []):
+                        if not isinstance(item_r, dict):
+                            continue
+                        kind_r = str(item_r.get("kind", "") or "").lower()
+                        if kind_r == "toc_list":
+                            self._pre_toc_detected[int(p_no_t)] = item_r
+                            for et_r in (item_r.get("entries") or []):
+                                s_r = str(et_r).strip()
+                                if s_r and s_r not in seen_restored_toc:
+                                    seen_restored_toc.add(s_r)
+                                    pre_printed_toc_restored.append(s_r)
+                        elif kind_r == "chapter_title":
+                            self._pre_toc_detected[int(p_no_t)] = item_r
+                            t_r = str(item_r.get("title", "")).strip()
+                            if t_r:
+                                self._pre_chapter_title_detected[int(p_no_t)] = t_r
+                else:
+                    remaining_pre_toc_pages.append((p_no_t, im_t))
+            if reused_pre_cnt > 0:
+                if pre_printed_toc_restored:
+                    transcriber._pre_printed_toc = list(pre_printed_toc_restored)
+                self.log.emit(f"사전 목차 캐시 재사용: {reused_pre_cnt}/{len(pre_toc_pages)}장 (남은 {len(remaining_pre_toc_pages)}장 검색)")
+            pre_toc_pages = remaining_pre_toc_pages
+
+            def _save_pre_toc_batch(batch_items, batch_rows):
+                by_p_rows = {}
+                for row_item in (batch_rows or []):
+                    if not isinstance(row_item, dict):
+                        continue
+                    try:
+                        rp_no = int(row_item.get("page_no", 0))
+                    except (TypeError, ValueError):
+                        continue
+                    kind_b = str(row_item.get("kind", "") or "").strip().lower()
+                    if kind_b in ("toc_list", "chapter_title"):
+                        by_p_rows.setdefault(rp_no, []).append(row_item)
+                with pre_toc_lock:
+                    for bp_no, _ in batch_items:
+                        bp_int = int(bp_no)
+                        rows_for_p = by_p_rows.get(bp_int, [])
+                        pre_toc_done_pages[str(bp_int)] = {
+                            "source_key": str(source_keys.get(bp_int, "")),
+                            "items": rows_for_p,
+                        }
+                        self._pre_toc_scanned_pages.add(bp_int)
+                        for r_p in rows_for_p:
+                            self._pre_toc_detected[bp_int] = r_p
+                            if str(r_p.get("kind", "")).lower() == "chapter_title":
+                                t_b = str(r_p.get("title", "")).strip()
+                                if t_b:
+                                    self._pre_chapter_title_detected[bp_int] = t_b
+                    try:
+                        backup_dir.mkdir(parents=True, exist_ok=True)
+                        pre_toc_cache_path.write_text(
+                            _json_pt.dumps({"done_pages": pre_toc_done_pages}, ensure_ascii=False, indent=2),
+                            encoding="utf-8",
+                        )
+                    except Exception:
+                        pass
+
+            self._pre_toc_cache_path = pre_toc_cache_path
+            self._pre_toc_done_pages = pre_toc_done_pages
+            self._pre_toc_source_keys = source_keys
+            self._pre_toc_save_batch = _save_pre_toc_batch
+
             if pre_toc_pages:
-                pre_toc_pages.sort(key=lambda x: x[0])
                 pre_bs = max(1, int(getattr(self.opts, "gemini_illust_toc_batch_size", 5)))
                 total_pre_b = max(1, (len(pre_toc_pages) + pre_bs - 1) // pre_bs)
                 self.progress_stage.emit(f"2/5 사전 목차 검색 (0/{total_pre_b})")
@@ -247,16 +341,26 @@ class NovelMixin():
                         progress_cb=_on_pre_toc_progress,
                         batch_size=pre_bs,
                         max_concurrent=eff_concurrent,
+                        on_batch_done=_save_pre_toc_batch,
                     )
                     self._emit_token_usage(transcriber)
                     self._pre_toc_scanned_pages = set(seen_pre_pages)
+                    self._pre_chapter_title_detected = {}
                     pre_printed_toc = []
                     seen_toc_str = set()
                     for item in pre_detected:
                         p_det = int(item.get("page_no", 0))
+                        kind_det = str(item.get("kind", "")).strip().lower()
                         if p_det > 0:
                             self._pre_toc_detected[p_det] = item
-                        if str(item.get("kind", "")).strip().lower() == "toc_list":
+                        if kind_det == "chapter_title":
+                            ch_title_det = str(item.get("title", "")).strip()
+                            if ch_title_det and p_det > 0:
+                                self._pre_chapter_title_detected[p_det] = ch_title_det
+                                ent_ch = entries_map.get(p_det)
+                                if ent_ch is not None:
+                                    ent_ch["pre_chapter_title"] = ch_title_det
+                        if kind_det == "toc_list":
                             raw_entries = [str(e).strip() for e in (item.get("entries", []) or []) if str(e).strip()]
                             if raw_entries:
                                 ent_det = entries_map.get(p_det)
@@ -275,11 +379,16 @@ class NovelMixin():
                         save_ocr_backup(backup_dir, [entries_map[index] for index in sorted(entries_map)])
                     else:
                         self.log.emit("사전 목차 검색 완료: 목차 목록 없음")
+                    if getattr(self, "_pre_chapter_title_detected", None):
+                        ch_preview = ", ".join(f"p{k}:{v}" for k, v in sorted(self._pre_chapter_title_detected.items())[:8])
+                        self.log.emit(f"1차 이미지 소제목 후보 발견: {len(self._pre_chapter_title_detected)}개 ({ch_preview})")
+
                 except InterruptedError:
                     save_ocr_backup(backup_dir, [entries_map[index] for index in sorted(entries_map)])
                     self._emit_token_usage(transcriber)
                     self.log.emit(f"사전 목차 검색 중단됨 · 백업 저장 완료 ({backup_json})")
-                    self.finished_ok.emit(f"중지됨 · 백업 저장 완료 ({backup_json})")
+                    msg_stop = "일시정지됨 · 백업 저장 완료" if getattr(self, "_paused", False) else "중지됨 · 백업 저장 완료"
+                    self.finished_ok.emit(f"{msg_stop} ({backup_json})")
                     return
                 except Exception as exc:
                     self.log.emit(f"[사전 목차 검색 실패] {exc}")
@@ -340,15 +449,50 @@ class NovelMixin():
                     save_ocr_backup(backup_dir, [entries_map[index] for index in sorted(entries_map)])
                 self._emit_token_usage(transcriber)
                 self.log.emit(f"OCR 중단됨 · 백업 저장 완료 ({backup_json})")
-                self.finished_ok.emit(f"중지됨 · 백업 저장 완료 ({backup_json})")
+                msg_stop = "일시정지됨 · 백업 저장 완료" if getattr(self, "_paused", False) else "중지됨 · 백업 저장 완료"
+                self.finished_ok.emit(f"{msg_stop} ({backup_json})")
                 return
             if self._cancelled:
                 with lock:
                     save_ocr_backup(backup_dir, [entries_map[index] for index in sorted(entries_map)])
                 self._emit_token_usage(transcriber)
                 self.log.emit(f"OCR 중단됨 · 백업 저장 완료 ({backup_json})")
-                self.finished_ok.emit(f"중지됨 · 백업 저장 완료 ({backup_json})")
+                msg_stop = "일시정지됨 · 백업 저장 완료" if getattr(self, "_paused", False) else "중지됨 · 백업 저장 완료"
+                self.finished_ok.emit(f"{msg_stop} ({backup_json})")
                 return
+            retryable_tokens = ("503", "unavailable", "high demand", "overloaded", "429", "resource_exhausted", "rate limit", "timeout", "timed out", "500", "502", "504")
+            transient_failed = [
+                p_no for p_no, err in sorted(failed_pages.items())
+                if any(tok in str(err or "").lower() for tok in retryable_tokens) and p_no in text_meta
+            ]
+            if transient_failed and not self._cancelled:
+                p_preview = ", ".join(f"p{x}" for x in transient_failed[:10]) + (" ..." if len(transient_failed) > 10 else "")
+                self.log.emit(f"일시적 오류(503 등) 페이지 자동 재시도 시작: {len(transient_failed)}장 ({p_preview})")
+                time.sleep(5.0)
+                t_retry_targets = [(p_no, text_meta[p_no][4]) for p_no in transient_failed]
+                try:
+                    t_res, t_fail = transcriber.transcribe_pages_parallel(
+                        t_retry_targets,
+                        batch_size=1,
+                        max_concurrent=min(4, max(1, eff_concurrent)),
+                        on_batch_done=save_batch,
+                        log_cb=self._log_and_track,
+                        cancelled_fn=lambda: self._cancelled,
+                        max_attempts=max(3, int(self.opts.gemini_max_retries)),
+                    )
+                    for p_no in t_res:
+                        failed_pages.pop(p_no, None)
+                    for p_no, err in t_fail.items():
+                        failed_pages[p_no] = err
+                except InterruptedError:
+                    with lock:
+                        save_ocr_backup(backup_dir, [entries_map[index] for index in sorted(entries_map)])
+                    self._emit_token_usage(transcriber)
+                    msg_stop = "일시정지됨 · 백업 저장 완료" if getattr(self, "_paused", False) else "중지됨 · 백업 저장 완료"
+                    self.finished_ok.emit(f"{msg_stop} ({backup_json})")
+                    return
+                except Exception as exc_tr:
+                    self.log.emit(f"[일시적 오류 재시도 실패] {exc_tr}")
             for page_no, error in failed_pages.items():
                 source_name, part_index, part, source_key, _, fp = text_meta[page_no]
                 entries_map[page_no] = self._make_text_entry(
@@ -488,7 +632,8 @@ class NovelMixin():
         if self._cancelled:
             save_ocr_backup(backup_dir, [entries_map[index] for index in sorted(entries_map)])
             self._emit_token_usage(transcriber)
-            self.finished_ok.emit(f"중지됨 · 백업 저장 완료 ({backup_json})")
+            msg_stop = "일시정지됨 · 백업 저장 완료" if getattr(self, "_paused", False) else "중지됨 · 백업 저장 완료"
+            self.finished_ok.emit(f"{msg_stop} ({backup_json})")
             return
 
         self.progress_stage.emit("4/5 EPUB·파일 생성 중")
@@ -564,9 +709,21 @@ class NovelMixin():
                 original_loader,
                 backup_dir,
             )
-            if not self._cancelled:
-                epub_out, chapters = export_light_novel(DIR_OUT, book_name, entries, epub_target, self.opts.save_txt_folder, self.opts.make_epub, design)
-                self.chapters_updated.emit([c.title for c in chapters if c.title])
+            if self._cancelled:
+                save_ocr_backup(backup_dir, entries)
+                self._emit_token_usage(transcriber)
+                msg_stop = "일시정지됨 · 백업 저장 완료" if getattr(self, "_paused", False) else "중지됨 · 백업 저장 완료"
+                self.finished_ok.emit(f"{msg_stop} ({backup_json})")
+                return
+            epub_out, chapters = export_light_novel(DIR_OUT, book_name, entries, epub_target, self.opts.save_txt_folder, self.opts.make_epub, design)
+            self.chapters_updated.emit([c.title for c in chapters if c.title])
+
+        try:
+            st_file = backup_dir / "pipeline_state.json"
+            if st_file.is_file():
+                st_file.unlink()
+        except Exception:
+            pass
 
         total_usage = transcriber.get_token_usage()
         self._emit_token_usage(transcriber)

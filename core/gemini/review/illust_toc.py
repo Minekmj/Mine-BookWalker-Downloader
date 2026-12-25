@@ -20,6 +20,7 @@ class IllustTocMixin:
         progress_cb: Optional[Callable[[int, int], None]] = None,
         batch_size: int = 5,
         max_concurrent: int = 4,
+        on_batch_done: Optional[Callable[[List[Tuple[int, Image.Image]], List[Dict]], None]] = None,
     ) -> List[Dict]:
         if not illust_pages:
             return []
@@ -99,12 +100,23 @@ class IllustTocMixin:
             pending = set(futs.keys())
             while pending:
                 if cancelled_fn and cancelled_fn():
+                    for fut in list(pending):
+                        if fut.done() and not fut.cancelled():
+                            try:
+                                b_i = futs[fut]
+                                rows_by_idx[b_i] = fut.result()
+                                if on_batch_done:
+                                    on_batch_done(batches[b_i], rows_by_idx[b_i])
+                            except Exception:
+                                pass
                     ex.shutdown(wait=False, cancel_futures=True)
                     raise InterruptedError("취소됨")
                 done, pending = wait(pending, timeout=0.25, return_when=FIRST_COMPLETED)
                 for fut in done:
                     b_i = futs[fut]
                     rows_by_idx[b_i] = fut.result()
+                    if on_batch_done:
+                        on_batch_done(batches[b_i], rows_by_idx[b_i])
                     done_count += 1
                     if progress_cb:
                         progress_cb(done_count, len(batches))

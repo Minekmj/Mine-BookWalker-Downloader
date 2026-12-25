@@ -51,6 +51,7 @@ class IllustTocReviewMixin:
                     progress_cb=on_ill_toc_progress,
                     batch_size=ill_bs,
                     max_concurrent=max(1, int(self.opts.gemini_max_concurrent)),
+                    on_batch_done=getattr(self, "_pre_toc_save_batch", None),
                 )
                 self._emit_token_usage(transcriber)
                 if more_detected:
@@ -79,7 +80,7 @@ class IllustTocReviewMixin:
             kind = str(item.get("kind", "")).strip().lower()
             if kind == "chapter_title":
                 title = str(item.get("title", "")).strip()
-                if title and not has_text_toc:
+                if title:
                     prev_ctx = ""
                     next_ctx = ""
                     for te in text_entries_sorted:

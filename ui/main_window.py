@@ -1,9 +1,9 @@
 from pathlib import Path
 from PySide6.QtWidgets import QMainWindow, QTabWidget
-from shiboken6 import isValid
 
 from core.config.paths import cleanup_session_tmp, cleanup_stale_tmp, ensure_app_dirs
 from core.config.settings import load_app_settings, save_app_settings
+from core.vision.cache_store import close_cache_db
 from ui.tabs.convert import ConvertTab
 from ui.tabs.web_script import WebScriptTab
 from ui.tabs.info import InfoTab
@@ -40,10 +40,15 @@ class MainWindow(QMainWindow):
         save_app_settings(self.settings_path, self.app_settings)
 
     def closeEvent(self, event):
+        from ui.workers.safe_thread import shutdown_all_safe_threads
+        if hasattr(self, "tab_web") and hasattr(self.tab_web, "shutdown"):
+            self.tab_web.shutdown()
         if hasattr(self.tab_convert, "shutdown_preview_workers"):
             self.tab_convert.shutdown_preview_workers()
         if hasattr(self.tab_convert, "shutdown_live_progress"):
             self.tab_convert.shutdown_live_progress()
+        shutdown_all_safe_threads(3000)
+        close_cache_db()
         cleanup_session_tmp()
         self._save_settings()
         super().closeEvent(event)

@@ -83,7 +83,7 @@ class MissingTocMixin:
             except InterruptedError:
                 raise
             except Exception as exc:
-                if can_split and (_is_json_parse_error(exc) or is_retryable_review_error(exc)):
+                if can_split and (_is_empty_response_error(exc) or _is_json_parse_error(exc) or is_retryable_review_error(exc)):
                     if len(sub_imgs) > 1:
                         mid = len(sub_imgs) // 2
                         l_imgs, r_imgs = sub_imgs[:mid], sub_imgs[mid:]
@@ -305,3 +305,68 @@ class MissingTocMixin:
             "paragraphs": raw_paras,
             "reason": str(data.get("reason", "")).strip(),
         }
+
+    def match_toc_titles_with_chapters(
+        self,
+        toc_titles: List[str],
+        chapter_titles: List[str],
+        cancelled_fn: Optional[Callable[[], bool]] = None,
+        log_cb: Optional[Callable[[str], None]] = None,
+    ) -> Dict[int, int]:
+        if not toc_titles or not chapter_titles:
+            return {}
+        from google.genai import types
+        schema = {
+            "type": "OBJECT",
+            "properties": {
+                "matches": {
+                    "type": "ARRAY",
+                    "items": {
+                        "type": "OBJECT",
+                        "properties": {
+                            "toc_index": {"type": "INTEGER"},
+                            "chapter_index": {"type": "INTEGER"},
+                        },
+                        "required": ["toc_index", "chapter_index"],
+                    },
+                }
+            },
+            "required": ["matches"],
+        }
+        payload = {
+            "toc_titles": [{"index": i, "title": t} for i, t in enumerate(toc_titles)],
+            "chapter_titles": [{"index": i, "title": t} for i, t in enumerate(chapter_titles)],
+        }
+        prompt = (
+            "Match each printed TOC entry (toc_titles) to the corresponding actual chapter title (chapter_titles). "
+            "Treat minor OCR typos, spacing, full-width/half-width differences, punctuation, or missing/extra chapter number prefixes as the SAME chapter. "
+            "Only match entries that clearly refer to the same chapter. Return JSON matching the schema. DATA: "
+            + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        )
+        config = self._make_config(types, 0.1, 4096, schema, "HIGH")
+        try:
+            data = self._generate_json_with_retry(
+                contents=[prompt],
+                config=config,
+                cancelled_fn=cancelled_fn,
+                log_cb=log_cb,
+                label="목차-장 제목 AI 매칭",
+            )
+        except InterruptedError:
+            raise
+        except Exception:
+            return {}
+        out: Dict[int, int] = {}
+        used_ch = set()
+        for row in (data.get("matches", []) if isinstance(data, dict) else []) or []:
+            if not isinstance(row, dict):
+                continue
+            try:
+                ti = int(row.get("toc_index", -1))
+                ci = int(row.get("chapter_index", -1))
+            except (TypeError, ValueError):
+                continue
+            if 0 <= ti < len(toc_titles) and 0 <= ci < len(chapter_titles) and ti not in out and ci not in used_ch:
+                out[ti] = ci
+                used_ch.add(ci)
+        return out

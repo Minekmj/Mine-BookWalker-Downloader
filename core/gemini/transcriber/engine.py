@@ -41,8 +41,10 @@ class GeminiTranscriber(ReviewMixin):
         enable_ruby: bool = True,
         enable_strong: bool = True,
         thinking_level: str = "HIGH",
+        timeout_sec: int = 300,
     ):
-        self.pool = GeminiKeyPool(api_keys=api_keys, rpm_per_key=rpm_per_key)
+        self.timeout_sec = max(10, int(timeout_sec or 300))
+        self.pool = GeminiKeyPool(api_keys=api_keys, rpm_per_key=rpm_per_key, timeout_sec=self.timeout_sec)
         self.model_name = model_name.strip() or "gemini-3.1-flash-lite"
         self.temperature = max(0.0, min(1.5, float(temperature)))
         self.temp_step = max(0.0, float(temp_step))
@@ -263,17 +265,13 @@ class GeminiTranscriber(ReviewMixin):
                     failures[p] = err_str
                 if _is_empty_response_error(exc):
                     consecutive_empty += 1
-                    if skip_on_empty:
-                        if log_cb:
-                            log_cb(f"[재OCR 건너뜀] {[p for p, _ in pending]}: 응답 없음(필터)으로 기존 결과 유지")
-                        return results, {p: "빈 응답(필터)으로 건너뜀" for p, _ in pending if p not in results}
                 else:
                     consecutive_empty = 0
                 if log_cb:
                     log_cb(f"요청 오류 {[p for p, _ in pending]} (시도 {attempt}/{attempts}, temp={cur_temp}): {err_str}")
-                empty_split = consecutive_empty >= 2
+                empty_split = consecutive_empty >= 1
                 if empty_split and log_cb:
-                    log_cb(f"응답이 2회 연속 비어 있어 즉시 분할 재시도 {[p for p, _ in pending]}")
+                    log_cb(f"응답이 비어 있어 즉시 분할 재시도 {[p for p, _ in pending]}")
                 if len(pending) > 1 and (empty_split or _is_json_parse_error(exc) or (not _is_transient_gemini_error(exc) and attempt >= 2)):
                     mid = len(pending) // 2
                     l_res, l_fail = self.transcribe_batch_resilient(
@@ -319,8 +317,6 @@ class GeminiTranscriber(ReviewMixin):
                             return combined_res, {}
                         err_msg = fail1.get(p_no) or fail2.get(p_no) or err_str
                         return {}, {p_no: err_msg}
-                if _is_rate_limit_error(exc) or "503" in err_str or "UNAVAILABLE" in err_str.upper():
-                    self._sleep_cancelable(1.0, cancelled_fn=cancelled_fn)
 
         for p, _ in pending:
             if p not in results and p not in failures:

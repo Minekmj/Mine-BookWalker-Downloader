@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from PySide6.QtWidgets import QMessageBox
+from shiboken6 import isValid
 
 from core.export.epub.styles import EpubDesignConfig
 from core.export.exporters import export_light_novel, load_ocr_backup, save_ocr_backup
@@ -18,11 +19,33 @@ class RunMixin():
         if running:
             self.btn_action.setText("중지")
             self.btn_action.setObjectName("dangerBtn")
+            if hasattr(self, "btn_pause"):
+                self.btn_pause.setText("일시정지")
+                self.btn_pause.setEnabled(True)
+                self.btn_pause.setVisible(self._is_novel())
         else:
             self.btn_action.setText("변환 시작")
             self.btn_action.setObjectName("primaryBtn")
+            if hasattr(self, "btn_pause"):
+                if getattr(self, "_paused_state", False):
+                    self.btn_pause.setText("다시 시작")
+                    self.btn_pause.setEnabled(True)
+                    self.btn_pause.setVisible(True)
+                else:
+                    self.btn_pause.setVisible(False)
         self.btn_action.style().unpolish(self.btn_action)
         self.btn_action.style().polish(self.btn_action)
+
+    def _toggle_pause_action(self):
+        if self.worker and self.worker.isRunning():
+            self._paused_state = True
+            self.btn_pause.setEnabled(False)
+            self.btn_action.setEnabled(False)
+            self.progress_bar.setFormat("일시정지 요청 중...")
+            self.worker.pause()
+        elif getattr(self, "_paused_state", False):
+            self._paused_state = False
+            self._start_process(force_resume=True)
 
     def _set_backup_status(self, text, tooltip="", state="neutral"):
         self.lbl_backup_status.setText(text)
@@ -95,7 +118,7 @@ class RunMixin():
         self.worker.failed.connect(self._on_failed)
         self.worker.start()
 
-    def _start_process(self):
+    def _start_process(self, force_resume: bool = False):
         in_text = self.input_edit.text().strip()
         if not in_text or not Path(in_text).is_dir():
             QMessageBox.warning(self, "경고", "원본 이미지 폴더를 선택하세요.")
@@ -117,6 +140,11 @@ class RunMixin():
                 return
 
         self.settingsChanged.emit()
+        if not force_resume:
+            self._paused_state = False
+        cached_preview = None
+        if getattr(self, "_analysis_cache_key", None) == self._params_key() and getattr(self, "_analysis_cache", None):
+            cached_preview = dict(self._analysis_cache)
         opts = ProcessOptions(
             input_dir=Path(in_text), output_path=out_target, mode="novel" if is_novel else "manga", text_extractor="gemini",
             parallel_workers=int(self.adv.get("parallel_workers", 4)), split_enabled=self.chk_split.isChecked(),
@@ -132,6 +160,7 @@ class RunMixin():
             gemini_rpm=int(self.adv.get("gemini_rpm", 10)), gemini_batch_size=max(1, min(30, int(self.adv.get("gemini_batch_size", 4)))),
             gemini_max_concurrent=int(self.adv.get("gemini_max_concurrent", 4)), gemini_thinking_level=str(self.adv.get("gemini_thinking_level", "HIGH")), gemini_temperature=float(self.adv.get("gemini_temperature", 0.1)),
             gemini_temp_step=float(self.adv.get("gemini_temp_step", 0.4)), gemini_max_retries=int(self.adv.get("gemini_max_retries", 3)),
+            gemini_timeout_sec=max(10, int(self.adv.get("gemini_timeout_sec", 300))),
             gemini_z_threshold=float(self.adv.get("gemini_z_threshold", 2.5)), gemini_z_retry=bool(self.adv.get("gemini_z_retry", False)), gemini_retry_line_mismatch=bool(self.adv.get("gemini_retry_line_mismatch", False)), gemini_line_mismatch_batch_size=max(1, min(20, int(self.adv.get("gemini_line_mismatch_batch_size", 1)))),
             gemini_on_fail_action=str(self.adv.get("gemini_on_fail_action", "ask")), gemini_final_review=bool(self.adv.get("gemini_final_review", True)),
             gemini_review_ocr=bool(self.adv.get("gemini_review_ocr", True)), gemini_review_paragraphs=bool(self.adv.get("gemini_review_paragraphs", True)),
@@ -148,11 +177,12 @@ class RunMixin():
             ocr_enable_ruby=bool(self.adv.get("ocr_enable_ruby", True)),
             ocr_enable_strong=bool(self.adv.get("ocr_enable_strong", True)),
             illust_sensitivity=str(self.adv.get("illust_sensitivity", "normal")), scene_break_style=str(self.adv.get("scene_break_style", "stars")),
-            resume_from_backup=bool(self.adv.get("resume_from_backup", True)), book_title=title, make_epub=bool(self.adv.get("make_epub", True)),
+            resume_from_backup=True if force_resume else bool(self.adv.get("resume_from_backup", True)), book_title=title, make_epub=bool(self.adv.get("make_epub", True)),
             epub_writing_mode=str(self.adv.get("epub_writing_mode", "horizontal")), epub_design=dict(self.adv), save_txt_folder=bool(self.adv.get("save_txt_folder", True)),
             cover_crop_enabled=bool(self.chk_cover_crop.isChecked() and not is_novel and self._cover_crop_rect), cover_crop_rect=self._cover_crop_rect,
             classification_overrides=dict(self._classification_overrides), illust_trim_overrides=dict(self._illust_trim_overrides),
             illust_side_crops=dict(self._illust_side_crops), illust_no_merge=dict(self._illust_no_merge), no_auto_separate=dict(self._no_auto_separate), force_spread_merge=dict(getattr(self, "_force_spread_merge", {})),
+            preview_analysis_cache=cached_preview,
         )
 
         self.progress_bar.setVisible(True)
@@ -196,7 +226,6 @@ class RunMixin():
         self.worker.finished_ok.connect(self._on_finished)
         self.worker.failed.connect(self._on_failed)
         self.worker.start()
-
 
     def _on_manual_page_edit(self, page_no: int, edited_text: str):
         ctx = getattr(self, "_last_novel_export_ctx", None)
@@ -250,7 +279,10 @@ class RunMixin():
 
     def _stop_process(self):
         if self.worker:
+            self._paused_state = False
             self.btn_action.setEnabled(False)
+            if hasattr(self, "btn_pause"):
+                self.btn_pause.setEnabled(False)
             self.progress_bar.setFormat("중지 요청 중...")
             self.worker.cancel()
 
@@ -266,9 +298,15 @@ class RunMixin():
             self.progress_bar.setValue(min(max(0, current), total))
 
     def shutdown_live_progress(self):
-        if getattr(self, "worker", None) is not None:
+        w = getattr(self, "worker", None)
+        if w is not None:
             try:
-                self.worker.cancel()
+                w.cancel()
+            except Exception:
+                pass
+            try:
+                if isValid(w) and w.isRunning():
+                    w.safe_stop(2000)
             except Exception:
                 pass
             self._cleanup_worker()
@@ -286,10 +324,6 @@ class RunMixin():
             self._bg_workers.add(w)
             def _release(worker=w):
                 self._bg_workers.discard(worker)
-                try:
-                    worker.deleteLater()
-                except RuntimeError:
-                    pass
             try:
                 if w.isFinished():
                     _release()
@@ -307,9 +341,14 @@ class RunMixin():
             self._live_dlg.set_running(False)
             self._live_dlg.set_stage("완료")
         self._cleanup_worker()
+        is_paused = bool(getattr(self, "_paused_state", False)) or ("일시정지됨" in str(msg or ""))
+        self._paused_state = is_paused
         self._set_button_running(False)
-        self.progress_bar.setValue(self.progress_bar.maximum())
-        self.progress_bar.setFormat("완료 · %p%")
+        if is_paused:
+            self.progress_bar.setFormat("일시정지됨 · 다시 시작으로 이어하기")
+        else:
+            self.progress_bar.setValue(self.progress_bar.maximum())
+            self.progress_bar.setFormat("완료 · %p%")
         if getattr(self, "_live_dlg", None) is not None:
             self._live_dlg.append_log(msg)
         self._update_backup_status()
@@ -319,6 +358,7 @@ class RunMixin():
         if getattr(self, "_live_dlg", None) is not None:
             self._live_dlg.set_running(False)
             self._live_dlg.set_stage("오류 중단")
+        self._paused_state = False
         self._cleanup_worker()
         self._set_button_running(False)
         self.progress_bar.setValue(0)

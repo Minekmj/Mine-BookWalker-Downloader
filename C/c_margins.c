@@ -30,38 +30,32 @@ static PyObject *py_is_blank_fast(PyObject *self, PyObject *args) {
         Py_RETURN_TRUE;
     }
 
-    int step_x = imax(1, w / 64);
-    int step_y = imax(1, h / 64);
-    long long nx = ((long long)w + step_x - 1) / step_x;
-    long long ny = ((long long)h + step_y - 1) / step_y;
-    long long total = nx * ny;
-
-    if (total == 0) {
-        PyBuffer_Release(&view);
-        Py_RETURN_TRUE;
-    }
-
     if (th > 255) {
         PyBuffer_Release(&view);
         Py_RETURN_FALSE;
     }
 
-    long long limit = (long long)((double)total * 0.002);
-    while (limit > 0 && ((double)limit / (double)total) >= 0.002) limit--;
-    while (((double)(limit + 1) / (double)total) < 0.002) limit++;
+    int x0 = (w > 12) ? 2 : 0;
+    int y0 = (h > 12) ? 2 : 0;
+    int x1 = (w > 12) ? (w - 2) : w;
+    int y1 = (h > 12) ? (h - 2) : h;
 
     const unsigned char *data = (const unsigned char *)view.buf;
-    size_t row_stride = (size_t)w * 3 * (size_t)step_y;
-    size_t col_stride = (size_t)step_x * 3;
+    size_t row_stride = (size_t)w * 3;
     long long non_white = 0;
+    int minx = w, maxx = -1, miny = h, maxy = -1;
 
     Py_BEGIN_ALLOW_THREADS
-    const unsigned char *row = data;
-    for (long long iy = 0; iy < ny; ++iy, row += row_stride) {
-        const unsigned char *p = row;
-        for (long long ix = 0; ix < nx; ++ix, p += col_stride) {
+    for (int y = y0; y < y1; ++y) {
+        const unsigned char *p = data + (size_t)y * row_stride + (size_t)x0 * 3;
+        for (int x = x0; x < x1; ++x, p += 3) {
             if (!is_white_pixel(p, th)) {
-                if (++non_white > limit) {
+                non_white++;
+                if (x < minx) minx = x;
+                if (x > maxx) maxx = x;
+                if (y < miny) miny = y;
+                if (y > maxy) maxy = y;
+                if (non_white > 48) {
                     goto done;
                 }
             }
@@ -72,7 +66,13 @@ done:
     Py_END_ALLOW_THREADS
 
     PyBuffer_Release(&view);
-    return PyBool_FromLong(non_white <= limit ? 1 : 0);
+    if (non_white <= 4) {
+        Py_RETURN_TRUE;
+    }
+    if (non_white <= 16 && (maxx - minx + 1) <= 6 && (maxy - miny + 1) <= 6) {
+        Py_RETURN_TRUE;
+    }
+    Py_RETURN_FALSE;
 }
 
 static PyObject *py_find_trim_bounds(PyObject *self, PyObject *args) {
@@ -449,7 +449,6 @@ static PyObject *py_has_center_gutter_fast(PyObject *self, PyObject *args) {
     PyBuffer_Release(&view);
     return PyBool_FromLong(found);
 }
-
 
 static PyObject *py_should_skip_trim_hollow_rect(PyObject *self, PyObject *args) {
     Py_buffer view;
