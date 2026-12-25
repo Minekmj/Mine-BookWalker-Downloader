@@ -2,10 +2,12 @@ from PySide6.QtCore import QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QGroupBox, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
 
+from path_clean import resource_path
+
 version = ""
 update = ""
 
-with open("./MD/update.md", "r", encoding="UTF-8") as F:
+with open(resource_path("MD", "update.md"), "r", encoding="UTF-8") as F:
     data = F.read()
     F_line = data.splitlines()[0]
     version = F_line[F_line.find("v") : F_line.rfind("__")]
