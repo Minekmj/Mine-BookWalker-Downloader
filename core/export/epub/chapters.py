@@ -70,6 +70,12 @@ def deduplicate_entries(entries: List[Dict]) -> List[Dict]:
 def _scene_text(text: str, scene_break_style: str) -> str:
     if scene_break_style == "stars":
         return "＊　＊　＊"
+    if scene_break_style == "dots":
+        return "・　・　・"
+    if scene_break_style == "diamonds":
+        return "◆　◆　◆"
+    if scene_break_style == "space":
+        return "__space__"
     if scene_break_style == "original":
         return text
     return "__hr__"

@@ -8,6 +8,12 @@ from core.export.epub.toc import find_toc_target
 from core.ocr import is_scene_break_text
 from core.vision.image_utils import load_entry_image
 
+_BASE_DIALOGUE_PREFIXES = (
+    "「", "『", "【", "（", "(", "“", "‘", '"', "'",
+    "〈", "《", "〔", "＜", "<", "«", "‹",
+)
+_DASH_DIALOGUE_PREFIXES = ("――", "——", "──", "━━", "--", "－－")
+
 
 class ImageRegistry:
 
@@ -51,11 +57,32 @@ class ImageRegistry:
             self.order.append((rel, data, ""))
         return rel
 
+
 def check_text_break(text: str) -> bool:
     return is_scene_break_text(str(text or ""))
 
 
-def _render_items(chapter: EpubChapter, chapter_index: int, title_targets: Dict[str, str], registry: ImageRegistry, register_dividers: bool = False):
+def _collect_extra_openers(extra_dialogue_openers: str = "", extra_dialogue_pairs: Optional[List] = None) -> Tuple[str, ...]:
+    items = [ch for ch in (extra_dialogue_openers or "") if not ch.isspace()]
+    for pair in (extra_dialogue_pairs or []):
+        if isinstance(pair, (list, tuple)) and len(pair) >= 1:
+            op = str(pair[0] or "").strip()
+            if op:
+                items.append(op)
+    return tuple(items)
+
+
+def _render_items(
+    chapter: EpubChapter,
+    chapter_index: int,
+    title_targets: Dict[str, str],
+    registry: ImageRegistry,
+    register_dividers: bool = False,
+    no_indent_dash_dialogue: bool = False,
+    extra_dialogue_openers: str = "",
+    extra_dialogue_pairs: Optional[List] = None,
+):
+    dialogue_prefixes = _BASE_DIALOGUE_PREFIXES + _collect_extra_openers(extra_dialogue_openers, extra_dialogue_pairs)
     body = []
     subsections = []
     heading_added = False
@@ -85,9 +112,14 @@ def _render_items(chapter: EpubChapter, chapter_index: int, title_targets: Dict[
             if section_text:
                 body.append(f'<{tag} id="{section_id}" class="section-title level-{level}">{_xml_safe(section_text)}</{tag}>')
                 subsections.append((level, section_id, section_text))
-        elif item_type == "scene_break" and check_text_break(item.get("text", "＊　＊　＊")):
+        elif item_type == "scene_break" and (item.get("text") == "__space__" or check_text_break(item.get("text", "＊　＊　＊"))):
             value = item.get("text", "＊　＊　＊")
-            body.append('<hr class="scene-hr"/>' if value == "__hr__" else f'<div class="scene-break">{_xml_safe(value)}</div>')
+            if value == "__hr__":
+                body.append('<hr class="scene-hr"/>')
+            elif value == "__space__":
+                body.append('<div class="scene-space"></div>')
+            else:
+                body.append(f'<div class="scene-break">{_xml_safe(value)}</div>')
         elif item_type == "illustration":
             image_rel = registry.register_item(item)
             alt = _xml_safe(f"Illustration, page {item.get('page_no', 0)}")
@@ -103,14 +135,32 @@ def _render_items(chapter: EpubChapter, chapter_index: int, title_targets: Dict[
         elif item_type == "paragraph":
             spans = item.get("spans", [])
             plain = _clean_ruby("".join(span.text for span in spans)).lstrip()
-            dialogue = plain.startswith(("「", "『", "【", "（", "(", "“", "‘", '"', "'", "〈", "《", "〔", "＜", "<"))
+            dialogue = plain.startswith(dialogue_prefixes) or (no_indent_dash_dialogue and plain.startswith(_DASH_DIALOGUE_PREFIXES))
             class_attr = ' class="dialogue"' if dialogue else ""
             body.append(f"<p{class_attr}>{_render_spans_html(spans)}</p>")
     return body, subsections, heading_added
 
 
-def render_chapter_xhtml(chapter: EpubChapter, chapter_index: int, title_targets: Dict[str, str], registry: ImageRegistry, register_dividers: bool = False) -> Tuple[Optional[str], List]:
-    body, subsections, heading_added = _render_items(chapter, chapter_index, title_targets, registry, register_dividers=register_dividers)
+def render_chapter_xhtml(
+    chapter: EpubChapter,
+    chapter_index: int,
+    title_targets: Dict[str, str],
+    registry: ImageRegistry,
+    register_dividers: bool = False,
+    no_indent_dash_dialogue: bool = False,
+    extra_dialogue_openers: str = "",
+    extra_dialogue_pairs: Optional[List] = None,
+) -> Tuple[Optional[str], List]:
+    body, subsections, heading_added = _render_items(
+        chapter,
+        chapter_index,
+        title_targets,
+        registry,
+        register_dividers=register_dividers,
+        no_indent_dash_dialogue=no_indent_dash_dialogue,
+        extra_dialogue_openers=extra_dialogue_openers,
+        extra_dialogue_pairs=extra_dialogue_pairs,
+    )
     if not heading_added and chapter.title and chapter.title.strip():
         if getattr(chapter, "hide_heading", False):
             if body and body[0].startswith('<div class="illust-wrap">'):

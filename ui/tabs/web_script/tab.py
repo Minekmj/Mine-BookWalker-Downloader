@@ -1,7 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote, urlparse
 import base64
 import json
 import os
@@ -11,7 +11,7 @@ import subprocess
 import threading
 from PySide6.QtCore import Signal
 from PySide6.QtGui import QFont
-from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QFormLayout, QGroupBox, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget
 from core.config.paths import OUT_IMG, ROOT_DIR
 from ui.tabs.web_script.template import render_web_script
 
@@ -76,6 +76,30 @@ class WebScriptTab(QWidget):
         self.chk_wide_illust = QCheckBox("가로로 긴 삽화 찍기")
         self.chk_wide_illust.setChecked(bool(initial_settings.get("web_wide_illust", False)))
         self.chk_wide_illust.setToolTip("좌우 커트라인 경계에서 흰색이 아닌 픽셀이 20px 이상 연속 검출되면 가로 크롭을 0px로 해제해 전체 폭으로 캡처합니다.")
+        init_auto_fit = bool(initial_settings.get("web_auto_fit_on_start", True))
+        init_load_prev = bool(initial_settings.get("web_load_prev_crop", False))
+        if init_auto_fit and init_load_prev:
+            init_load_prev = False
+        self.chk_auto_fit_on_start = QCheckBox("시작시 자동 여백 맞춤")
+        self.chk_auto_fit_on_start.setChecked(init_auto_fit)
+        self.chk_load_prev_crop = QCheckBox("이전 여백 불러오기")
+        self.chk_load_prev_crop.setChecked(init_load_prev)
+        self.chk_resume_page = QCheckBox("페이지 이어서 하기")
+        self.chk_resume_page.setChecked(bool(initial_settings.get("web_resume_page", False)))
+        self.chk_resume_auto = QCheckBox("자동으로 페이지 이어서 하기")
+        self.chk_resume_auto.setChecked(bool(initial_settings.get("web_resume_auto", False)))
+        self.chk_resume_jump_to_page = QCheckBox("이어서 할 시 해당 페이지 부터 찍기")
+        self.chk_resume_jump_to_page.setChecked(bool(initial_settings.get("web_resume_jump_to_page", True)))
+        resume_auto_wrap = QWidget()
+        resume_auto_layout = QHBoxLayout(resume_auto_wrap)
+        resume_auto_layout.setContentsMargins(20, 0, 0, 0)
+        resume_auto_layout.setSpacing(0)
+        resume_auto_layout.addWidget(self.chk_resume_auto)
+        resume_sub_wrap = QWidget()
+        resume_sub_layout = QHBoxLayout(resume_sub_wrap)
+        resume_sub_layout.setContentsMargins(20, 0, 0, 0)
+        resume_sub_layout.setSpacing(0)
+        resume_sub_layout.addWidget(self.chk_resume_jump_to_page)
         for widget in (self.combo_dpr, self.spin_idle, self.spin_min_wait, self.spin_start_page):
             widget.setMinimumHeight(32)
         cfg_box = QGroupBox("스크립트 설정")
@@ -86,6 +110,11 @@ class WebScriptTab(QWidget):
         form.addRow("", self.combo_dpr)
         form.addRow("네트워크 대기", self.spin_idle)
         form.addRow("최소 대기 시간", self.spin_min_wait)
+        form.addRow("여백", self.chk_auto_fit_on_start)
+        form.addRow("", self.chk_load_prev_crop)
+        form.addRow("이어하기", self.chk_resume_page)
+        form.addRow("", resume_auto_wrap)
+        form.addRow("", resume_sub_wrap)
         form.addRow("이어하기 시작 번호", self.spin_start_page)
         form.addRow("가로 긴 삽화", self.chk_wide_illust)
         root.addWidget(cfg_box)
@@ -115,19 +144,57 @@ class WebScriptTab(QWidget):
         self.spin_min_wait.valueChanged.connect(self._on_config_changed)
         self.spin_start_page.valueChanged.connect(self._on_config_changed)
         self.chk_wide_illust.toggled.connect(self._on_config_changed)
+        self.chk_auto_fit_on_start.toggled.connect(self._on_auto_fit_toggled)
+        self.chk_load_prev_crop.toggled.connect(self._on_load_prev_crop_toggled)
+        self.chk_resume_page.toggled.connect(self._on_resume_toggled)
+        self.chk_resume_auto.toggled.connect(self._on_resume_toggled)
+        self.chk_resume_jump_to_page.toggled.connect(self._on_config_changed)
+        self._update_resume_controls()
         self._regenerate_script()
+
+    def _on_auto_fit_toggled(self, checked):
+        if checked and self.chk_load_prev_crop.isChecked():
+            self.chk_load_prev_crop.blockSignals(True)
+            self.chk_load_prev_crop.setChecked(False)
+            self.chk_load_prev_crop.blockSignals(False)
+        self._on_config_changed()
+
+    def _on_load_prev_crop_toggled(self, checked):
+        if checked and self.chk_auto_fit_on_start.isChecked():
+            self.chk_auto_fit_on_start.blockSignals(True)
+            self.chk_auto_fit_on_start.setChecked(False)
+            self.chk_auto_fit_on_start.blockSignals(False)
+        self._on_config_changed()
+
+    def _update_resume_controls(self):
+        resume_on = self.chk_resume_page.isChecked()
+        auto_on = self.chk_resume_auto.isChecked()
+        self.chk_resume_auto.setEnabled(resume_on)
+        self.chk_resume_jump_to_page.setEnabled(resume_on)
+        self.spin_start_page.setEnabled(resume_on and not auto_on)
+
+    def _on_resume_toggled(self, *args):
+        self._update_resume_controls()
+        self._on_config_changed()
 
     def _on_config_changed(self, *args):
         self._regenerate_script()
         self.settingsChanged.emit()
 
     def collect_settings(self):
+        auto_fit = self.chk_auto_fit_on_start.isChecked()
+        load_prev = self.chk_load_prev_crop.isChecked() and not auto_fit
         return {
             "web_dpr_scale": int(self.combo_dpr.currentData()),
             "web_idle_ms": self.spin_idle.value(),
             "web_min_wait_ms": self.spin_min_wait.value(),
             "web_start_page": self.spin_start_page.value(),
             "web_wide_illust": self.chk_wide_illust.isChecked(),
+            "web_auto_fit_on_start": auto_fit,
+            "web_load_prev_crop": load_prev,
+            "web_resume_page": self.chk_resume_page.isChecked(),
+            "web_resume_auto": self.chk_resume_auto.isChecked(),
+            "web_resume_jump_to_page": self.chk_resume_jump_to_page.isChecked(),
         }
 
     def shutdown(self):
@@ -250,10 +317,36 @@ class WebScriptTab(QWidget):
                 self.end_headers()
 
             def do_GET(self):
-                route = self.path.split("?", 1)[0]
+                parsed_url = urlparse(self.path)
+                route = parsed_url.path
                 if route == "/setting":
                     try:
                         body = json.dumps(_read_crop_settings(), ensure_ascii=False).encode("utf-8")
+                        self._send_bytes(200, body, "application/json; charset=utf-8")
+                    except Exception as e:
+                        self._send_bytes(500, str(e).encode("utf-8"))
+                    return
+                if route == "/last-page":
+                    try:
+                        params = parse_qs(parsed_url.query)
+                        raw_title = params.get("title", ["untitled"])[0]
+                        title = _sanitize_name(raw_title)
+                        out_dir = base_dir / title
+                        last_page = 0
+                        count = 0
+                        if out_dir.is_dir():
+                            for item in out_dir.iterdir():
+                                if not item.is_file():
+                                    continue
+                                m = re.fullmatch(r"p(\d+)\.(?:png|jpe?g|webp)", item.name, re.IGNORECASE)
+                                if not m:
+                                    continue
+                                num = int(m.group(1))
+                                count += 1
+                                if num > last_page:
+                                    last_page = num
+                        payload = {"title": title, "last_page": last_page, "next_page": last_page + 1, "count": count}
+                        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
                         self._send_bytes(200, body, "application/json; charset=utf-8")
                     except Exception as e:
                         self._send_bytes(500, str(e).encode("utf-8"))
@@ -334,6 +427,11 @@ class WebScriptTab(QWidget):
             start_page=self.spin_start_page.value(),
             port=self._server_port,
             wide_illust=self.chk_wide_illust.isChecked(),
+            auto_fit_on_start=self.chk_auto_fit_on_start.isChecked(),
+            load_prev_crop=self.chk_load_prev_crop.isChecked(),
+            resume_page=self.chk_resume_page.isChecked(),
+            resume_auto=self.chk_resume_auto.isChecked(),
+            resume_jump_to_page=self.chk_resume_jump_to_page.isChecked(),
         )
         self.script_edit.setPlainText(code)
 

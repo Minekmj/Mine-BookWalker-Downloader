@@ -1,4 +1,5 @@
 from pathlib import Path
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QMainWindow, QTabWidget
 
 from core.config.paths import cleanup_session_tmp, cleanup_stale_tmp, ensure_app_dirs
@@ -7,6 +8,7 @@ from core.vision.cache_store import close_cache_db
 from ui.tabs.convert import ConvertTab
 from ui.tabs.web_script import WebScriptTab
 from ui.tabs.info import InfoTab
+from load_update import start_update_check
 
 
 class MainWindow(QMainWindow):
@@ -33,6 +35,7 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.tab_convert, "변환")
         self.tabs.addTab(self.tab_web, "다운로더")
         self.tabs.addTab(self.tab_info, "정보")
+        QTimer.singleShot(400, lambda: start_update_check(self))
 
     def _save_settings(self):
         self.app_settings.update(self.tab_convert.collect_settings())

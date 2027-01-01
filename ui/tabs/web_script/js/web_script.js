@@ -4,6 +4,7 @@
   const SAVE_URL = "http://127.0.0.1:@@SERVER_PORT@@/save";
   const SETTING_URL = "http://127.0.0.1:@@SERVER_PORT@@/setting";
   const OPEN_FOLDER_URL = "http://127.0.0.1:@@SERVER_PORT@@/open-folder";
+  const LAST_PAGE_URL = "http://127.0.0.1:@@SERVER_PORT@@/last-page";
   const CONFIG = {
     IDLE_MS: @@IDLE_MS@@,
     MIN_WAIT_MS: @@MIN_WAIT_MS@@,
@@ -13,7 +14,11 @@
     POLL_INTERVAL_MS: 40,
     AFTER_CLICK_MS: 40,
     DPR_SCALE: @@DPR@@,
-    AUTO_FIT_ON_START: true,
+    AUTO_FIT_ON_START: @@AUTO_FIT_ON_START@@,
+    LOAD_PREV_CROP: @@LOAD_PREV_CROP@@,
+    RESUME_PAGE: @@RESUME_PAGE@@,
+    RESUME_AUTO: @@RESUME_AUTO@@,
+    RESUME_JUMP_TO_PAGE: @@RESUME_JUMP_TO_PAGE@@,
     READ_DIRECTION: "RTL",
     IMAGE_STABLE_COUNT: 2,
     MIN_CANVAS_STABLE_MS: 100,
@@ -41,7 +46,7 @@
       }
     } catch {}
   }
-  loadCrop();
+  if (CONFIG.LOAD_PREV_CROP && !CONFIG.AUTO_FIT_ON_START) loadCrop();
   const CROP = { ...DEFAULT_CROP };
   let cropSaveTimer = null;
   function applyParsedCropSettings(parsed) {
@@ -826,7 +831,7 @@
   syncInputsFromState();
   updateProgressUI();
   setShowCutLines(true);
-  loadCropFromServer();
+  if (CONFIG.LOAD_PREV_CROP && !CONFIG.AUTO_FIT_ON_START) loadCropFromServer();
   const sleep = (ms) => new Promise((resolve) => {
     sleepResolve = resolve;
     sleepTimer = setTimeout(() => {
@@ -1298,23 +1303,19 @@
     const hashBuf = await crypto.subtle.digest("SHA-256", buf);
     return Array.from(new Uint8Array(hashBuf)).map((b) => b.toString(16).padStart(2, "0")).join("");
   }
-  function moveSliderToNextPage(previousCounter) {
+  function moveSliderToPage(targetPage, counter) {
     const sliderEl = document.getElementById("pageSliderBar");
-    if (!sliderEl || !previousCounter || !previousCounter.total || previousCounter.total <= 1) {
-      return false;
-    }
-    if (previousCounter.current >= previousCounter.total) {
+    if (!sliderEl || !counter || !counter.total || counter.total <= 1) {
       return false;
     }
     const rect = sliderEl.getBoundingClientRect();
     if (!rect || rect.width < 10) return false;
-    const total = Math.max(1, Number(previousCounter.total));
-    const current = Math.max(1, Number(previousCounter.current));
-    const nextPage = Math.min(total, current + 1);
+    const total = Math.max(1, Number(counter.total));
+    const clampedPage = Math.max(1, Math.min(total, Number(targetPage) || 1));
     const isRtl = CONFIG.READ_DIRECTION === "RTL";
     const ratio = isRtl
-      ? Math.max(0, Math.min(1, 1 - (nextPage - 1) / Math.max(1, total - 1)))
-      : Math.max(0, Math.min(1, (nextPage - 1) / Math.max(1, total - 1)));
+      ? Math.max(0, Math.min(1, 1 - (clampedPage - 1) / Math.max(1, total - 1)))
+      : Math.max(0, Math.min(1, (clampedPage - 1) / Math.max(1, total - 1)));
     const jq = window.jQuery || window.$;
     if (jq && typeof jq === "function") {
       try {
@@ -1343,6 +1344,40 @@
     } finally {
       recOverlay.style.pointerEvents = prevPtr;
     }
+  }
+  function moveSliderToNextPage(previousCounter) {
+    if (!previousCounter || !previousCounter.total || previousCounter.current >= previousCounter.total) {
+      return false;
+    }
+    return moveSliderToPage(previousCounter.current + 1, previousCounter);
+  }
+  async function jumpToTargetPage(targetPage) {
+    const initialCounter = getPageCounter();
+    if (!initialCounter || initialCounter.total <= 1) return false;
+    const goal = Math.max(1, Math.min(initialCounter.total, Number(targetPage) || 1));
+    if (initialCounter.current === goal) return true;
+    for (let attempt = 0; attempt < 3 && isRunning && !forceCaptureRequested && !forceMoveRequested; attempt++) {
+      const beforeCounter = getPageCounter();
+      if (!beforeCounter) return false;
+      if (beforeCounter.current === goal || (attempt > 0 && Math.abs(beforeCounter.current - goal) <= 1)) {
+        return true;
+      }
+      setStatus(`${goal}페이지로 이동 중`);
+      const beforeSig = await getCanvasSignature();
+      lastNetworkTime = Date.now();
+      const moved = moveSliderToPage(goal, beforeCounter);
+      if (!moved) return false;
+      await sleep(CONFIG.AFTER_CLICK_MS + 120);
+      await waitForCanvasStable(beforeSig, beforeCounter, true);
+      const afterCounter = getPageCounter();
+      if (!afterCounter || afterCounter.current === goal || Math.abs(afterCounter.current - goal) <= 1) {
+        return true;
+      }
+      if (afterCounter.current === beforeCounter.current) {
+        break;
+      }
+    }
+    return true;
   }
   async function advancePage(previousCounter) {
     clickLeftCenter();
@@ -1391,7 +1426,27 @@
     panel.style.display = "none";
     overlay.classList.add("locked");
     recOverlay.style.display = "flex";
-    pageNum = CONFIG.START_PAGE;
+    let startPage = 1;
+    let shouldResume = false;
+    if (CONFIG.RESUME_PAGE) {
+      if (CONFIG.RESUME_AUTO) {
+        setStatus("이전 저장 페이지 확인 중");
+        try {
+          const url = `${LAST_PAGE_URL}?title=${encodeURIComponent(document.title || "untitled")}`;
+          const res = await fetch(url, { method: "GET", cache: "no-store" });
+          if (res.ok) {
+            const info = await res.json();
+            const nextPage = Math.max(1, parseInt(info && info.next_page, 10) || 1);
+            startPage = nextPage;
+            shouldResume = nextPage > 1;
+          }
+        } catch {}
+      } else if (CONFIG.START_PAGE > 1) {
+        startPage = CONFIG.START_PAGE;
+        shouldResume = true;
+      }
+    }
+    pageNum = shouldResume ? startPage : 1;
     let screenIndex = 1;
     let previousSignature = null;
     let previousCounter = null;
@@ -1411,6 +1466,27 @@
       pendingUploads.add(task);
     }
     try {
+      if (shouldResume && CONFIG.RESUME_AUTO) {
+        if (!CONFIG.RESUME_JUMP_TO_PAGE) {
+          setStatus("다음 페이지로 이동 중");
+          const beforeCounter = getPageCounter();
+          const beforeSig = await getCanvasSignature();
+          lastNetworkTime = Date.now();
+          await advancePage(beforeCounter);
+          await sleep(CONFIG.AFTER_CLICK_MS);
+          await waitForPageAdvance(beforeSig, beforeCounter);
+          if (!isRunning || isEndOfBook()) {
+            window.__bwDlCleanup();
+            return;
+          }
+        }
+      } else if (shouldResume && CONFIG.RESUME_JUMP_TO_PAGE) {
+        await jumpToTargetPage(startPage);
+        if (!isRunning) {
+          window.__bwDlCleanup();
+          return;
+        }
+      }
       while (isRunning) {
         if (forceMoveRequested) {
           forceMoveRequested = false;

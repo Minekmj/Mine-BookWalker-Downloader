@@ -30,7 +30,6 @@ def _extract_cover(chapters: List[EpubChapter], cfg: EpubDesignConfig):
     return has_cover, cover_item, chapters
 
 
-
 def _split_chapters_by_illustration(chapters: List[EpubChapter]) -> List[EpubChapter]:
     result: List[EpubChapter] = []
     for chapter in chapters:
@@ -94,7 +93,16 @@ def build_epub(epub_path: Path, book_title: str, chapters: List[EpubChapter], de
     chapter_xhtml = []
     chapter_subsections = {}
     for chapter_index, (filename, chapter) in enumerate(chapter_info, start=1):
-        xhtml, subsections = render_chapter_xhtml(chapter, chapter_index, title_targets, registry, register_dividers=cfg.register_dividers_in_toc)
+        xhtml, subsections = render_chapter_xhtml(
+            chapter,
+            chapter_index,
+            title_targets,
+            registry,
+            register_dividers=cfg.register_dividers_in_toc,
+            no_indent_dash_dialogue=cfg.no_indent_dash_dialogue,
+            extra_dialogue_openers=cfg.extra_dialogue_openers,
+            extra_dialogue_pairs=cfg.extra_dialogue_pairs,
+        )
         if xhtml is None:
             continue
         chapter_xhtml.append((filename, str(chapter.title or "").strip(), xhtml))

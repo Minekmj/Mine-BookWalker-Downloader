@@ -16,6 +16,7 @@ for _p in (str(RES_DIR), str(ROOT_DIR)):
 
 from core.config.paths import cleanup_session_tmp, ensure_app_dirs
 from core.vision.cache_store import close_cache_db
+from load_update import cleanup_old_exe
 from ui.main_window import MainWindow
 
 
@@ -72,6 +73,7 @@ def load_qss(app: QApplication):
 
 
 def main():
+    cleanup_old_exe()
     ensure_app_dirs()
 
     app = QApplication(sys.argv)
