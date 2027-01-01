@@ -116,7 +116,7 @@ class EpubDesignPanel(QWidget):
 
     def _show_example(self, key: str):
         if key == "epub_merge_mode":
-            dlg = MergeExampleDialog(key, self, initial_mode=str(self.combo_merge_mode.currentData() or "end_only"))
+            dlg = MergeExampleDialog(key, self, initial_mode=str(self.combo_merge_mode.currentData() or "smart"))
         elif key == "epub_extra_dialogue_pairs":
             dlg = MergeExampleDialog(key, self, initial_enabled=bool(self._get_bracket_pairs()))
         elif key in self.merge_checks:
@@ -675,7 +675,7 @@ class EpubDesignPanel(QWidget):
             (self.combo_subheading, "epub_subheading_style", "simple"),
             (self.combo_scene, "scene_break_style", "stars"),
             (self.combo_illust_align, "epub_illust_align", "center"),
-            (self.combo_merge_mode, "epub_merge_mode", "end_only"),
+            (self.combo_merge_mode, "epub_merge_mode", "smart"),
         ]:
             idx = combo.findData(s.get(key, default))
             if idx >= 0:

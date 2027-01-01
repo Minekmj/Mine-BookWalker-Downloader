@@ -287,7 +287,7 @@ MERGE_EXAMPLES = {
 
 class MergeExampleDialog(QDialog):
 
-    def __init__(self, option_key: str, parent=None, initial_enabled: bool = True, initial_mode: str = "end_only"):
+    def __init__(self, option_key: str, parent=None, initial_enabled: bool = True, initial_mode: str = "smart"):
         super().__init__(parent)
         info = MERGE_EXAMPLES.get(option_key) or {
             "title": "예시",

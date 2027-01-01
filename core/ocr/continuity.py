@@ -196,7 +196,7 @@ def _is_strong_continuation_start(right: str) -> bool:
 def _can_join(
     previous: OCRParagraph,
     following: OCRParagraph,
-    merge_mode: str = "end_only",
+    merge_mode: str = "smart",
     stop_at_dialogue_close: bool = True,
     stop_before_dialogue_open: bool = True,
     stop_before_dash_dialogue: bool = True,
@@ -365,7 +365,7 @@ def _repair_unmatched_closing_quotes(ordered: List[Dict]) -> None:
 
 def merge_page_continuations(entries: List[Dict], merge_options: Optional[Dict] = None) -> List[Dict]:
     opts = merge_options or {}
-    merge_mode = str(opts.get("merge_mode", "end_only") or "end_only")
+    merge_mode = str(opts.get("merge_mode", "smart") or "smart")
     allow_cross_page = bool(opts.get("allow_cross_page", True))
     can_join_kwargs = {
         "merge_mode": merge_mode,

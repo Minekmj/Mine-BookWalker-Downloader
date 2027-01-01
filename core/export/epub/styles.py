@@ -52,7 +52,7 @@ class EpubDesignConfig:
     line_break_strict: bool = False
     text_shadow_soft: bool = False
     custom_css: str = ""
-    merge_mode: str = "end_only"
+    merge_mode: str = "smart"
     merge_stop_at_dialogue_close: bool = True
     merge_stop_before_dialogue_open: bool = True
     merge_stop_before_dash_dialogue: bool = True
@@ -137,7 +137,7 @@ class EpubDesignConfig:
             line_break_strict=bool(d.get("epub_line_break_strict", False)),
             text_shadow_soft=bool(d.get("epub_text_shadow_soft", False)),
             custom_css=str(d.get("epub_custom_css", "") or ""),
-            merge_mode=str(d.get("epub_merge_mode", "end_only")),
+            merge_mode=str(d.get("epub_merge_mode", "smart")),
             merge_stop_at_dialogue_close=bool(d.get("epub_merge_stop_at_dialogue_close", True)),
             merge_stop_before_dialogue_open=bool(d.get("epub_merge_stop_before_dialogue_open", True)),
             merge_stop_before_dash_dialogue=bool(d.get("epub_merge_stop_before_dash_dialogue", True)),

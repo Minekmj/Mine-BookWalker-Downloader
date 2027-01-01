@@ -63,7 +63,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "epub_line_break_strict": False,
     "epub_text_shadow_soft": False,
     "epub_custom_css": "",
-    "epub_merge_mode": "end_only",
+    "epub_merge_mode": "smart",
     "epub_merge_stop_at_dialogue_close": True,
     "epub_merge_stop_before_dialogue_open": True,
     "epub_merge_stop_before_dash_dialogue": True,
